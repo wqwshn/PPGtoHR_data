@@ -100,6 +100,9 @@ TRANSLATIONS = {
         "connected": "已连接",
         "simulated": "模拟中",
         "no_ports": "未发现串口",
+        "link_wireless": "蓝牙接收",
+        "link_wired": "有线接收",
+        "link_tooltip": "有线只读取 USB-TTL 串口；蓝牙向 HJ-380 发送设备绑定命令。",
         "algorithm_paths": "算法路径",
         "ppg_signal": "PPG 信号:",
         "calibration": "校准进度:",
@@ -175,6 +178,9 @@ TRANSLATIONS = {
         "connected": "Connected",
         "simulated": "Simulated",
         "no_ports": "No ports found",
+        "link_wireless": "BLE",
+        "link_wired": "Wired",
+        "link_tooltip": "Wired reads USB-TTL only; BLE sends binding commands to HJ-380.",
         "algorithm_paths": "Algorithm Paths",
         "ppg_signal": "PPG Signal:",
         "calibration": "Calibration:",
@@ -540,9 +546,10 @@ class RecordingInfoDialog(QDialog):
 class MonitorWindow(QMainWindow):
     """统一监测主窗口: 管理工具栏、面板切换和状态栏"""
 
-    def __init__(self, parent=None, bind_mac=True):
+    def __init__(self, parent=None, bind_mac=True, link_locked=False):
         super().__init__(parent)
         self._bind_mac = bind_mac
+        self._capture_link_locked = link_locked
         self._lang = "zh"
         self.setWindowTitle(TRANSLATIONS[self._lang]["window_title"])
         self.setMinimumSize(1000, 700)
@@ -626,27 +633,46 @@ class MonitorWindow(QMainWindow):
             QPushButton#btn_record:hover {{ background: #EB5867; }}
             QPushButton#btn_record[recording="true"] {{ background: #AD2938; border: 1px solid #FF8790; }}
             QComboBox {{ font-size: 10pt; padding: 0 12px; background: {COLOR_BG}; }}
+            QComboBox#captureLink {{ min-width: 90px; padding: 0 8px; }}
         """)
-        layout = QHBoxLayout(frame)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(6)
+        toolbar = QVBoxLayout(frame)
+        toolbar.setContentsMargins(8, 4, 8, 4)
+        toolbar.setSpacing(4)
+        connection_row = QHBoxLayout()
+        recording_row = QHBoxLayout()
+        connection_row.setSpacing(6)
+        recording_row.setSpacing(6)
+        toolbar.addLayout(connection_row)
+        toolbar.addLayout(recording_row)
         t = TRANSLATIONS[self._lang]
         self._page_title = QLabel(t["panel_raw"])
         self._page_title.setFixedHeight(30)
         self._page_title.setToolTip("热膜显示与保存均为原始信号（不做中值滤波）")
         self._page_title.setStyleSheet("color: #AAB9CA; font-size: 10pt; padding: 0 8px;")
-        layout.addWidget(self._page_title)
+        connection_row.addWidget(self._page_title)
+        self._combo_link = QComboBox()
+        self._combo_link.setObjectName("captureLink")
+        self._combo_link.setView(QListView(self._combo_link))
+        self._combo_link.addItem(t["link_wireless"], "wireless")
+        self._combo_link.addItem(t["link_wired"], "wired")
+        self._combo_link.setCurrentIndex(self._combo_link.findData("wireless" if self._bind_mac else "wired"))
+        self._combo_link.setFixedWidth(122)
+        self._combo_link.setFixedHeight(30)
+        self._combo_link.setToolTip(t["link_tooltip"])
+        self._combo_link.setEnabled(not self._capture_link_locked)
+        self._combo_link.currentIndexChanged.connect(self._on_capture_link_changed)
+        connection_row.addWidget(self._combo_link)
         self._combo_port = QComboBox()
         self._combo_port.setView(QListView(self._combo_port))
         self._combo_port.setFixedWidth(100)
         self._combo_port.setFixedHeight(30)
-        layout.addWidget(self._combo_port)
+        connection_row.addWidget(self._combo_port)
 
-        def button(text, secondary=False):
+        def button(text, secondary=False, row=connection_row):
             btn = QPushButton(text)
             btn.setProperty("secondary", secondary)
             btn.setFixedHeight(30)
-            layout.addWidget(btn)
+            row.addWidget(btn)
             return btn
 
         self._btn_connect = button(t["connect"])
@@ -654,25 +680,27 @@ class MonitorWindow(QMainWindow):
         self._btn_disconnect.setEnabled(False)
         self._btn_refresh = button(t["refresh"], True)
         self._btn_refresh.clicked.connect(self.refresh_ports)
-        self._btn_clear = button(t["clear"], True)
-        self._btn_clear.clicked.connect(self._clear_active_panel)
-        self._btn_save_path = button(t["select_save_path"], True)
-        self._btn_save_path.setToolTip(str(self._save_dir))
-        self._btn_save_path.clicked.connect(self._browse_save_dir)
-        self._btn_recording_info = button(t["recording_info"], True)
-        self._btn_recording_info.clicked.connect(self._open_recording_info)
-        self._btn_marker = button(t["marker"], True)
-        self._btn_marker.clicked.connect(self._add_marker_active)
-        self._btn_record = button(t["record"])
-        self._btn_record.setObjectName("btn_record")
-        self._btn_record.clicked.connect(self._toggle_record_active)
         self._status_dot = StatusDot()
-        layout.addWidget(self._status_dot)
+        connection_row.addWidget(self._status_dot)
         self._conn_label = QLabel(t["disconnected"])
         self._conn_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        layout.addWidget(self._conn_label, 1)
+        connection_row.addWidget(self._conn_label, 1)
         self._btn_lang = button(t["lang"], True)
         self._btn_lang.clicked.connect(self._toggle_language)
+
+        self._btn_clear = button(t["clear"], True, recording_row)
+        self._btn_clear.clicked.connect(self._clear_active_panel)
+        self._btn_save_path = button(t["select_save_path"], True, recording_row)
+        self._btn_save_path.setToolTip(str(self._save_dir))
+        self._btn_save_path.clicked.connect(self._browse_save_dir)
+        self._btn_recording_info = button(t["recording_info"], True, recording_row)
+        self._btn_recording_info.clicked.connect(self._open_recording_info)
+        self._btn_marker = button(t["marker"], True, recording_row)
+        self._btn_marker.clicked.connect(self._add_marker_active)
+        self._btn_record = button(t["record"], row=recording_row)
+        self._btn_record.setObjectName("btn_record")
+        self._btn_record.clicked.connect(self._toggle_record_active)
+        recording_row.addStretch(1)
         return frame
 
     def _update_record_button(self):
@@ -718,6 +746,9 @@ class MonitorWindow(QMainWindow):
 
     # ── 公共接口 ─────────────────────────────────────────
 
+    def _on_capture_link_changed(self):
+        self._bind_mac = self._combo_link.currentData() == "wireless"
+
     def refresh_ports(self):
         """刷新串口列表"""
         t = TRANSLATIONS[self._lang]
@@ -738,6 +769,7 @@ class MonitorWindow(QMainWindow):
         self._btn_connect.setEnabled(not connected)
         self._btn_disconnect.setEnabled(connected)
         self._combo_port.setEnabled(not connected)
+        self._combo_link.setEnabled(not connected and not self._capture_link_locked)
         if connected:
             self._conn_label.setText(t["mac_configuring"] if self._bind_mac else t["connected"])
             self._conn_label.setStyleSheet(
@@ -828,6 +860,9 @@ class MonitorWindow(QMainWindow):
         self._btn_recording_info.setText(t["recording_info"])
         self._btn_lang.setText(t["lang"])
         self._page_title.setText(t["panel_raw"])
+        self._combo_link.setItemText(self._combo_link.findData("wireless"), t["link_wireless"])
+        self._combo_link.setItemText(self._combo_link.findData("wired"), t["link_wired"])
+        self._combo_link.setToolTip(t["link_tooltip"])
         self._btn_save_path.setText(t["select_save_path"])
         self._update_record_button()
         self._update_marker_button()

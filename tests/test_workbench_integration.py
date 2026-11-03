@@ -19,6 +19,7 @@ from test_raw_transport_quality import make_raw_packet, make_status_packet
 from test_rf_events import packet as rf_packet
 from rf_events import parse_rf_event
 import serial_reader
+import debug_logging
 
 
 @pytest.mark.parametrize("token,subject,directory,filename", [
@@ -127,3 +128,67 @@ def test_prefix_payload_and_experiment_packets_coexist(monkeypatch, wired):
         assert writes == []
     else:
         assert writes == [b"<ST_CENTER_LINK=ALL>", b"<ST_CON_MAC=784128c58150>"]
+
+
+def test_regular_capture_window_wired_selection_receives_without_sending(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(debug_logging, 'LOG_DIR', tmp_path)
+    monkeypatch.setattr(serial_reader.time, 'sleep', lambda _: None)
+    win = Workbench()
+    monitor = win.monitor
+    monitor._combo_port.clear()
+    monitor._combo_port.addItem('COM_TEST', 'COM_TEST')
+    monitor._combo_link.setCurrentIndex(monitor._combo_link.findData('wired'))
+    stream = bytearray(make_raw_packet(9))
+    writes = []
+    link_enabled_during_receive = []
+
+    class FakeSerial:
+        is_open = True
+
+        @property
+        def in_waiting(self):
+            return len(stream)
+
+        def read(self, size):
+            link_enabled_during_receive.append(monitor._combo_link.isEnabled())
+            if not stream:
+                win.controller._reader._running = False
+                return b''
+            result = bytes(stream[:size])
+            del stream[:size]
+            return result
+
+        def write(self, data):
+            writes.append(data)
+            return len(data)
+
+        def close(self):
+            self.is_open = False
+
+    monkeypatch.setattr(serial_reader.serial, 'Serial', lambda **kwargs: FakeSerial())
+    monkeypatch.setattr(serial_reader.SerialReader, 'start', lambda reader: reader.run())
+    try:
+        win.controller._connect()
+        assert monitor._raw_panel._packet_count == 1
+        assert writes == []
+        assert link_enabled_during_receive and not any(link_enabled_during_receive)
+        assert monitor._combo_link.isEnabled()
+        assert 'bind_mac=False' in monitor._capture_log_tools.path.read_text(encoding='utf-8')
+    finally:
+        win.controller.cleanup()
+        win.close()
+
+
+@pytest.mark.parametrize('link', ['wired', 'wireless'])
+def test_explicit_dual_capture_window_keeps_its_link(link):
+    app = QApplication.instance() or QApplication([])
+    win = Workbench(capture_link=link)
+    try:
+        assert win.monitor._combo_link.currentData() == link
+        assert not win.monitor._combo_link.isEnabled()
+        win.monitor.set_connected(True)
+        win.monitor.set_connected(False)
+        assert not win.monitor._combo_link.isEnabled()
+    finally:
+        win.close()

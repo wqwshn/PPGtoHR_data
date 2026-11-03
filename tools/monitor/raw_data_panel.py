@@ -66,6 +66,7 @@ STATUS_CSV_HEADER = [
     "PcMissingAfterTxDone", "TxInflight",
     "PcRawTotalCandidates", "PcRawInvalidCandidates", "PcRawInvalidDelta",
     "MimuState",
+    "AdcErrorDelta",
 ]
 
 
@@ -173,6 +174,7 @@ def status_packet_to_summary(
     if lang == "zh":
         return (
             f"诊断: 发送忙 {status.tx_busy_counter} | "
+            f"ADC降级/异常 新增{snapshot.adc_error_delta}/累计{status.adc_error_counter} | "
             f"发送错误 {status.tx_error_counter} | "
             f"发送后缺口 {snapshot.pc_missing_after_tx_done} | "
             f"FIFO空/溢出 {status.ppg_fifo_empty_counter}/{status.ppg_fifo_overflow_counter} | "
@@ -180,6 +182,7 @@ def status_packet_to_summary(
         )
     return (
         f"Diag: Busy {status.tx_busy_counter} | Err {status.tx_error_counter} | "
+        f"ADC degraded/errors +{snapshot.adc_error_delta}/total {status.adc_error_counter} | "
         f"PCGap {snapshot.pc_missing_after_tx_done} | "
         f"FIFO {status.ppg_fifo_empty_counter}/{status.ppg_fifo_overflow_counter} | "
         f"PPGAvg {ppg_avg:.2f}"
@@ -218,6 +221,7 @@ def status_packet_to_csv_row(
         snapshot.pc_raw_invalid_candidates,
         snapshot.pc_raw_invalid_delta,
         status.mimu_state if status.mimu_state is not None else "",
+        snapshot.adc_error_delta,
     ]
 
 
@@ -583,6 +587,7 @@ class RawDataPanel(QWidget):
         self._mimu_connected = True
         self._update_mimu_status()
         self._lbl_diag.setText(status_packet_to_summary(status, snapshot, self._lang))
+        self._lbl_diag.setStyleSheet(f"color: {COLOR_ORANGE if snapshot.adc_error_delta else COLOR_TEXT_DIM};")
         if self._is_recording and self._status_csv_writer:
             start = self._recording_start_time or time.monotonic()
             elapsed = time.monotonic() - start
@@ -778,6 +783,9 @@ class RawDataPanel(QWidget):
                 "filter": "none",
                 "time_alignment": "SampleIndex / sample_rate_hz",
                 "gap_policy": "missing samples saved as NaN; ValidFlag=0",
+                "adc_quality": "STATUS AdcErrorCounter/AdcErrorDelta report interval-level degradation/errors; "
+                               "Raw ValidFlag does not certify fresh Ut or 10-sample averaging",
+                "device_adc_mode": "not encoded in Raw/STATUS; verify device startup log and firmware build manifest",
                 "elapsed_clock": "monotonic"
             }, ensure_ascii=False, indent=2), encoding="utf-8")
             self._status_csv_file = open(status_path, "w", newline="", encoding="utf-8-sig")

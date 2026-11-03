@@ -1,4 +1,6 @@
 #include "ADC_ADS124.h"
+#include "hotfilm_average.h"
+#include "tim.h"
 
 extern uint8_t DIN[4];
 extern uint8_t DOUT[4];
@@ -106,9 +108,9 @@ void ADC_Init(void){
 	HAL_Delay(1);
 	ADC_WREG(ADC_GSET_REG, 0x00);  
 	
-	//使用single-shot模式，low-latency  filter滤波，data rate 2000sps
+	// sinc3：原方式为2000SPS单次转换；高速平均方式为4000SPS连续转换。
 	HAL_Delay(1);
-	ADC_WREG(ADC_RATE_REG, 0X2C);
+	ADC_WREG(ADC_RATE_REG, HOTFILM_ADC_RATE_VALUE);
 	
 	//设置参考电压，内部2.5V，常开
 	HAL_Delay(1);
@@ -144,3 +146,94 @@ uint8_t ADC_check(void){
 	else
 		return 0;
 }
+
+#if HOTFILM_FAST_AVERAGE
+static uint32_t hf_window_start;
+
+void HF_ADC_InitIO(void)
+{
+    CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+    SET_BIT(SPI1->CR2, SPI_CR2_FRXTH);
+    SET_BIT(TIM15->CR1, TIM_CR1_OPM);
+    HF_ADC_StopChannel();
+}
+
+/* SysTick优先级低于ADC中断，不能依靠HAL毫秒超时退出故障ISR。
+ * 用CPU周期限制整次事务为100us；仅新模式使用此8位SPI短事务。 */
+static uint8_t HF_SPI_Exchange(const uint8_t *tx, uint8_t *rx, uint8_t length)
+{
+    uint32_t start = DWT->CYCCNT;
+    uint32_t budget = (SystemCoreClock / 1000000U) * 100U;
+    __HAL_SPI_ENABLE(&hspi1);
+    for (uint8_t i = 0; i < length; ++i) {
+        while (!(SPI1->SR & SPI_SR_TXE)) {
+            if ((uint32_t)(DWT->CYCCNT - start) >= budget) goto failed;
+        }
+        *(__IO uint8_t *)&SPI1->DR = tx[i];
+        while (!(SPI1->SR & SPI_SR_RXNE)) {
+            if ((uint32_t)(DWT->CYCCNT - start) >= budget) goto failed;
+        }
+        rx[i] = *(__IO uint8_t *)&SPI1->DR;
+    }
+    while (SPI1->SR & SPI_SR_BSY) {
+        if ((uint32_t)(DWT->CYCCNT - start) >= budget) goto failed;
+    }
+    return 1;
+failed:
+    __HAL_SPI_DISABLE(&hspi1);
+    /* 最多清空4字节RX FIFO，不引入另一个无界等待。 */
+    for (uint8_t i = 0; i < 4 && (SPI1->SR & SPI_SR_RXNE); ++i) {
+        (void)*(__IO uint8_t *)&SPI1->DR;
+    }
+    __HAL_SPI_CLEAR_OVRFLAG(&hspi1);
+    return 0;
+}
+
+void HF_ADC_StopChannel(void)
+{
+    HAL_TIM_Base_Stop_IT(&htim15);
+    __HAL_TIM_CLEAR_FLAG(&htim15, TIM_FLAG_UPDATE);
+    HAL_GPIO_WritePin(START_CONV_GPIO_Port, START_CONV_Pin, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(SPI1_NSS_GPIO_Port, SPI1_NSS_Pin, GPIO_PIN_SET);
+}
+
+uint8_t HF_ADC_StartChannel(uint8_t mux, uint16_t window_us)
+{
+    uint8_t tx[] = {(uint8_t)(0x40U | ADC_MUX_REG), 0, mux}, rx[3];
+    HF_ADC_StopChannel();
+    HAL_GPIO_WritePin(SPI1_NSS_GPIO_Port, SPI1_NSS_Pin, GPIO_PIN_RESET);
+    uint8_t ok = HF_SPI_Exchange(tx, rx, sizeof(tx));
+    HAL_GPIO_WritePin(SPI1_NSS_GPIO_Port, SPI1_NSS_Pin, GPIO_PIN_SET);
+    if (!ok) return 0;
+    /* 低->高重新同步滤波器；丢弃旧通道的待处理中断。 */
+    __HAL_GPIO_EXTI_CLEAR_IT(DRDY_Pin);
+    hf_window_start = DWT->CYCCNT;
+    HAL_GPIO_WritePin(START_CONV_GPIO_Port, START_CONV_Pin, GPIO_PIN_SET);
+    __HAL_TIM_SET_COUNTER(&htim15, 0);
+    __HAL_TIM_SET_AUTORELOAD(&htim15, window_us - 1U);
+    __HAL_TIM_CLEAR_FLAG(&htim15, TIM_FLAG_UPDATE);
+    if (HAL_TIM_Base_Start_IT(&htim15) != HAL_OK) {
+        HF_ADC_StopChannel();
+        return 0;
+    }
+    return 1;
+}
+
+uint8_t HF_ADC_ReadSample(int32_t *value)
+{
+    /* STOP允许当前转换结束；重启后过早到达的旧DRDY不能算新通道结果。
+     * sinc3/4000SPS首点约961us，850us门限保留时钟误差余量。 */
+    if ((uint32_t)(DWT->CYCCNT - hf_window_start) < (SystemCoreClock / 1000000U) * 850U)
+        return 2;
+    const uint8_t tx[] = {0x12, 0, 0, 0};
+    uint8_t rx[4];
+    HAL_GPIO_WritePin(SPI1_NSS_GPIO_Port, SPI1_NSS_Pin, GPIO_PIN_RESET);
+    uint8_t ok = HF_SPI_Exchange(tx, rx, sizeof(tx));
+    HAL_GPIO_WritePin(SPI1_NSS_GPIO_Port, SPI1_NSS_Pin, GPIO_PIN_SET);
+    if (!ok) return 0;
+    uint32_t code = ((uint32_t)rx[1] << 16) | ((uint32_t)rx[2] << 8) | rx[3];
+    *value = (int32_t)(code & 0x7FFFFFU) - (int32_t)(code & 0x800000U);
+    return 1;
+}
+#endif

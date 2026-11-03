@@ -23,7 +23,7 @@ class Workbench(QMainWindow):
         self.resize(1360, 900)
         self.tabs = QTabWidget()
         self.setCentralWidget(self.tabs)
-        self.monitor = MonitorWindow(bind_mac=capture_link != "wired")
+        self.monitor = MonitorWindow(bind_mac=capture_link != "wired", link_locked=capture_link is not None)
         self.monitor.setWindowFlags(Qt.Widget)
         self.monitor.setMinimumSize(1000, 650)
         self.monitor._save_dir = ROOT / "recordings"

@@ -32,7 +32,7 @@ counter     counter    counter    counter     counter
 | `tx_done_counter` | `HAL_UART_TxCpltCallback()` | Raw DATA 帧 DMA 发送完成回调 |
 | `tx_busy_counter` | DMA 启动失败 (HAL_BUSY) | DMA 通道被占用时新帧尝试发送 |
 | `tx_error_counter` | DMA 返回 HAL_ERROR + UART ErrorCallback | 发送错误累计 |
-| `adc_error_counter` | ADC 状态机 default 分支 | ADC 读取状态机进入未知状态 |
+| `adc_error_counter` | 默认ADC状态机异常 / 高速平均轮次质量 | 默认模式：未知状态；平均模式：该轮少点平均、无新点保持、Uc失败或未及时处理结果，任一发生累计一次 |
 | `imu_error_counter` | (预留) | IMU 读取异常 |
 | `ppg_fifo_empty_counter` | 主循环 PPG FIFO 读取 | FIFO 写指针与读指针差为 0 |
 | `ppg_fifo_overflow_counter` | 主循环 PPG FIFO 读取 | FIFO 可用样本数 >= 31，逼近溢出 |
@@ -57,7 +57,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
 }
 ```
 
-**ADC DRDY 级** (`main.c:807-860`)：每次 ADC 数据就绪中断递增 `adc_drdy_counter`。状态机 default 分支递增 `adc_error_counter`。
+**ADC DRDY 级**：每次ADC数据就绪中断递增`adc_drdy_counter`。默认模式由状态机default分支递增`adc_error_counter`；高速平均模式按存在降级/失败/处理超期的轮次累计一次。DRDY次数不等于上传帧数，也不保证每次都是被平均使用的新结果（停止连续转换后可能还有尾部事件）。
+
+高速平均模式保留Raw35和STATUS v3的布局。上位机状态CSV追加`AdcErrorDelta`，为两次收到的状态之间ADC累计计数的差值；首次状态只建立基线。`ValidFlag=1`仍仅表示真实收到的Raw行，不保证Ut新鲜或采满10点，无法逐帧识别少点平均和无新点保持。录制解释见[固件手册](../固件烧录与版本使用手册.md)。
 
 **PPG FIFO 级** (`main.c:437-444`)：
 

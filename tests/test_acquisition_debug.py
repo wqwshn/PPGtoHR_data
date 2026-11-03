@@ -23,7 +23,7 @@ def quiet_acquisition_sim(tmp_path_factory):
     return compile_acquisition(tmp_path_factory.mktemp("acquisition-quiet"), debug=0)
 
 
-def compile_acquisition(folder, debug=1):
+def compile_acquisition(folder, debug=1, fast=0):
     clang, node = shutil.which("clang"), shutil.which("node")
     if not clang or not node:
         pytest.skip("Clang wasm32 and Node are required")
@@ -136,11 +136,53 @@ uint8_t IIC_Read_Byte(uint8_t ack) {
     }
 }
 uint8_t IIC2_Read_Byte(uint8_t ack) {return IIC_Read_Byte(ack);}
-uint8_t PPG_ReadOneByte(unsigned reg) {return 255;}
-void PPG_ReadFIFO_Burst(uint8_t *buf, unsigned n) {while(n--) *buf++=0;}
+uint8_t PPG_ReadOneByte(unsigned reg) {return HOTFILM_FAST_AVERAGE ? (reg==4 ? 1 : 0) : 255;}
+void PPG_ReadFIFO_Burst(uint8_t *buf, unsigned n) {
+    unsigned i=0; while(n--) { *buf++=HOTFILM_FAST_AVERAGE && i%3==2 ? (uint8_t)(32*(i/3+1)) : 0; i++; }
+}
 uint8_t CheckXOR(uint8_t *buf, uint8_t n) {return 0;}
-int HAL_UART_Transmit_DMA(void *uart, uint8_t *data, unsigned n) {tx_count++; return 0;}
+static uint8_t *last_dma_data;
+static unsigned last_dma_length;
+int HAL_UART_Transmit_DMA(void *uart, uint8_t *data, unsigned n) {
+    tx_count++; last_dma_data=data;last_dma_length=n;
+    if(HOTFILM_FAST_AVERAGE)huart2.gState=1;
+    return 0;
+}
 '''
+    source += r'''
+#if HOTFILM_FAST_AVERAGE
+#include "hotfilm_average.h"
+void *memcpy(void *,const void *,__SIZE_TYPE__);
+#define __get_PRIMASK() 0
+#define __disable_irq() ((void)0)
+#define __set_PRIMASK(x) ((void)0)
+#define STATUS_PACKET_LEN 73
+uint8_t hf_tx_data[35],hf_tx_pending,hf_ut_initialized,mimu_ready=1;
+uint8_t statusData[73],raw_diag_status_pending;
+uint32_t raw_diag_adc_error_counter;
+static HF_ADC_Frame incoming;
+static unsigned incoming_ready, imu_reads;
+uint8_t HF_ADC_TakeFrame(HF_ADC_Frame *frame) {
+    if(!incoming_ready)return 0;*frame=incoming;incoming_ready=0;return 1;
+}
+uint32_t HF_ADC_ErrorCount(void) {return 7;}
+void BuildStatusFrame(void) {}
+void ACC_6BytesRead(void) {imu_reads++;ACC_XYZ[0]=0x22;ACC_XYZ[1]=0x11;}
+void GYRO_6BytesRead(void) {imu_reads++;GYRO_XYZ[0]=0x44;GYRO_XYZ[1]=0x33;}
+void Test_Inject(unsigned seq,unsigned initialized,unsigned value) {
+    incoming.sequence=seq;incoming.ut_initialized=initialized;
+    for(unsigned i=0;i<8;i++)incoming.adc[i]=value+i;
+    incoming_ready=1;
+}
+unsigned Test_Queued(void) {return hf_tx_pending;}
+unsigned Test_ImuReads(void) {return imu_reads;}
+unsigned Test_SentByte(unsigned pos) {return last_dma_data[pos];}
+unsigned Test_SentLength(void) {return last_dma_length;}
+void Test_DMAComplete(void) {huart2.gState=0;}
+void Test_Pump(void) {
+'''
+    source += main.split("  while (1)\n  {", 1)[1].split("    MIMU_PollRecovery();", 1)[0]
+    source += "\n}\n#endif\n"
     source += '\n#include "sample_rate_config.h"\n' + defines + "\n" + diagnostics
     source += r'''
 unsigned Test_PPG(unsigned ch, unsigned fail, unsigned low, unsigned bad) {
@@ -182,7 +224,7 @@ void Test_Live(unsigned ms, unsigned failed, unsigned low, unsigned busy, unsign
     path, wasm = folder / "probe.c", folder / "probe.wasm"
     path.write_text(source, encoding="utf-8")
     subprocess.run([clang, "--target=wasm32", "-nostdlib", "-O0", str(path),
-                    f"-I{ROOT / 'Core/Inc'}", f"-DENABLE_ACQUISITION_DEBUG={debug}", "-Wl,--no-entry", "-Wl,--allow-undefined",
+                    f"-I{ROOT / 'Core/Inc'}", f"-DENABLE_ACQUISITION_DEBUG={debug}", f"-DHOTFILM_FAST_AVERAGE={fast}", "-Wl,--no-entry", "-Wl,--allow-undefined",
                     "-Wl,--export-all", "-o", str(wasm)], check=True, capture_output=True)
     runner = folder / "run.cjs"
     runner.write_text(r'''
@@ -191,6 +233,7 @@ let instance, output='';
 const memory=()=>new Uint8Array(instance.exports.memory.buffer);
 const read=p=>{let end=p; while(memory()[end]) end++; return Buffer.from(memory().slice(p,end)).toString();};
 const env={
+ memcpy(dest,src,n){memory().copyWithin(dest,src,src+n);return dest;},
  strlen(p){return Buffer.byteLength(read(p));},
  HAL_UART_Transmit(u,p,n){output+=Buffer.from(memory().slice(p,p+n)).toString();return 0;},
  snprintf(dest,capacity,format,args){

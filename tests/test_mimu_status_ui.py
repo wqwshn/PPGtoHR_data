@@ -85,9 +85,11 @@ def test_status_csv_appends_explicit_state_and_leaves_legacy_empty():
     snapshot = raw_data_panel.RawQualityStats().observe_status(status)
     row = raw_data_panel.status_packet_to_csv_row(status, snapshot, 1.5)
     assert len(row) == len(raw_data_panel.STATUS_CSV_HEADER)
-    assert raw_data_panel.STATUS_CSV_HEADER[-1] == "MimuState" and row[-1] == 3
+    index = raw_data_panel.STATUS_CSV_HEADER.index("MimuState")
+    assert row[index] == 3
     legacy_row = raw_data_panel.status_packet_to_csv_row(replace(status, mimu_state=None), snapshot, 1.5)
-    assert row[:-1] == legacy_row[:-1] and legacy_row[-1] == ""
+    assert legacy_row[index] == ""
+    assert row[:index] + row[index + 1:] == legacy_row[:index] + legacy_row[index + 1:]
 
 
 @pytest.mark.parametrize("chunk_size", [1, 3, 73])

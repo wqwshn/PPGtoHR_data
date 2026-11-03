@@ -316,12 +316,13 @@ def test_status_csv_row_exports_diagnostic_snapshot():
         100,
         99,
     ]
-    assert raw_data_panel.STATUS_CSV_HEADER[-4:-1] == [
+    start = raw_data_panel.STATUS_CSV_HEADER.index("PcRawTotalCandidates")
+    assert raw_data_panel.STATUS_CSV_HEADER[start:start + 3] == [
         "PcRawTotalCandidates",
         "PcRawInvalidCandidates",
         "PcRawInvalidDelta",
     ]
-    assert raw_data_panel.status_packet_to_csv_row(status, snapshot, 1.25)[-4:-1] == [
+    assert raw_data_panel.status_packet_to_csv_row(status, snapshot, 1.25)[start:start + 3] == [
         120,
         3,
         3,

@@ -111,6 +111,10 @@ void Error_Handler(void);
 #ifndef ENABLE_ACQUISITION_DEBUG
 #define ENABLE_ACQUISITION_DEBUG 0
 #endif
+#ifndef HOTFILM_FAST_AVERAGE
+#define HOTFILM_FAST_AVERAGE 0
+#endif
+#define HOTFILM_ADC_RATE_VALUE (HOTFILM_FAST_AVERAGE ? 0x0D : 0x2C)
 #ifndef ENABLE_MIMU_RECOVERY
 #define ENABLE_MIMU_RECOVERY 1
 #endif
@@ -214,6 +218,10 @@ void BP_RxIRQ(void);
  */
 #ifndef PPG_SAMPLE_RATE
 #define PPG_SAMPLE_RATE         100
+#endif
+
+#if HOTFILM_FAST_AVERAGE && (PPG_SAMPLE_RATE != 100 || !ENABLE_RAW_DATA_PACKET || ENABLE_BOARD_CHECK)
+#error "Hotfilm averaging requires 100 Hz Raw acquisition, not board check"
 #endif
 
 #if ENABLE_BOARD_CHECK && ((PPG_DEFAULT_CHANNEL != 0 && PPG_DEFAULT_CHANNEL != 2) || BLE_RF_DISABLED || \

@@ -58,6 +58,7 @@ class AppController:
         self._reader.connection_changed.connect(self._win.set_connected)
         self._reader.connection_changed.connect(self._win._raw_panel.handle_connection_changed)
         self._reader.mac_configured.connect(self._win.on_mac_configured)
+        self._win._combo_link.setEnabled(False)
         self._reader.start()
 
     def _disconnect(self):

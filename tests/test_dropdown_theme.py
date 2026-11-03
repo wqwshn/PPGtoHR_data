@@ -10,14 +10,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/monitor"))
 import pytest
 from PyQt5.QtCore import QPoint
 from PyQt5.QtGui import QPalette
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QStyle, QStyleOptionComboBox
 from dashboard import RecordingInfoDialog
 from firmware_build import FirmwareSettings
 from workbench import Workbench
 
 
 @pytest.mark.parametrize("style", ["Windows", "Fusion"])
-@pytest.mark.parametrize("location", ["acquisition-port", "recording-scenario", "recording-signal", "check-port"])
+@pytest.mark.parametrize("location", ["acquisition-link", "acquisition-port", "recording-scenario", "recording-signal", "check-port"])
 def test_application_dropdowns_match_firmware_dark_theme(monkeypatch, tmp_path, style, location):
     monkeypatch.setattr(FirmwareSettings, "load", classmethod(lambda cls: cls()))
     monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [
@@ -30,7 +30,9 @@ def test_application_dropdowns_match_firmware_dark_theme(monkeypatch, tmp_path, 
     dialog = None
     try:
         window.show()
-        if location == "acquisition-port":
+        if location == "acquisition-link":
+            combo = window.monitor._combo_link
+        elif location == "acquisition-port":
             combo = window.monitor._combo_port
         elif location in ("recording-scenario", "recording-signal"):
             dialog = RecordingInfoDialog(tmp_path, None, "zh", window.monitor)
@@ -65,5 +67,33 @@ def test_application_dropdowns_match_firmware_dark_theme(monkeypatch, tmp_path, 
     finally:
         if dialog is not None:
             dialog.close()
+        window.close()
+        app.setStyle(previous_style)
+
+
+@pytest.mark.parametrize("style", ["Windows", "Fusion"])
+@pytest.mark.parametrize("language", ["zh", "en"])
+def test_capture_link_fits_next_to_the_port_at_minimum_window_size(monkeypatch, style, language):
+    monkeypatch.setattr(FirmwareSettings, "load", classmethod(lambda cls: cls()))
+    app = QApplication.instance() or QApplication([])
+    previous_style = app.style().objectName()
+    app.setStyle(style)
+    window = Workbench()
+    try:
+        window.resize(1000, 750)
+        window.show()
+        if language == "en":
+            window.monitor._toggle_language()
+        app.processEvents()
+        monitor = window.monitor
+        combo = monitor._combo_link
+        option = QStyleOptionComboBox()
+        combo.initStyleOption(option)
+        field = combo.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, combo)
+        assert all(combo.fontMetrics().horizontalAdvance(combo.itemText(i)) <= field.width()
+                   for i in range(combo.count()))
+        assert combo.geometry().right() < monitor._combo_port.geometry().left()
+        assert monitor._combo_port.geometry().right() < monitor._btn_connect.geometry().left()
+    finally:
         window.close()
         app.setStyle(previous_style)

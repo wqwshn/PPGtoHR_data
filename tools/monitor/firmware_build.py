@@ -23,6 +23,7 @@ class FirmwareSettings:
     board_check: int = 0
     mimu_recovery: int = 1
     acquisition_debug: int = 0
+    hotfilm_average: int = 0
 
     @property
     def profile(self) -> str:
@@ -33,7 +34,7 @@ class FirmwareSettings:
         return BUILD / self.profile
 
     def __post_init__(self):
-        for name, allowed in {"channel": (0, 1, 2), "ble_init": (0, 1), "board_check": (0, 1), "mimu_recovery": (0, 1), "acquisition_debug": (0, 1),
+        for name, allowed in {"channel": (0, 1, 2), "ble_init": (0, 1), "board_check": (0, 1), "mimu_recovery": (0, 1), "acquisition_debug": (0, 1), "hotfilm_average": (0, 1),
                               "ble_rf_disabled": (0, 1, 2, 3, 4, 5, 6, 7, 8), "work_mode": (0, 1), "swd_speed": (100, 400, 1000, 1800)}.items():
             value = getattr(self, name)
             if type(value) is not int or value not in allowed:
@@ -50,9 +51,10 @@ class FirmwareSettings:
         channel = f"IIC{self.channel}" if self.channel else "不使用 PPG（双 IIC 关闭，PPG 填 0）"
         light = ("红光 / 红外" if self.work_mode else "绿光 / 红光 / 红外") if self.channel else "光模式不生效"
         return (f"STM32L452CEU6 · {channel} · "
-                f"蓝牙射频{('正常运行', '关闭（保持硬件复位）', '自动三轮：连接30秒/复位30秒', '功率七段：+2.5/0/+2.5/-5/+2.5/-10/+2.5 dBm', '只读功率自检（不设置功率）', '只写功率七段（未读回验证）', '固定 -10 dBm（启动复位后只写一次）', '批量5帧/50ms，启动复位配置 +2.5 dBm（未读回）', '单帧100Hz，启动复位配置 +2.5 dBm（未读回）')[self.ble_rf_disabled]} · "
+                f"蓝牙射频{('正常运行', '不使用（保持硬件复位，仅有线接收）', '自动三轮：连接30秒/复位30秒', '功率七段：+2.5/0/+2.5/-5/+2.5/-10/+2.5 dBm', '只读功率自检（不设置功率）', '只写功率七段（未读回验证）', '固定 -10 dBm（启动复位后只写一次）', '批量5帧/50ms，启动复位配置 +2.5 dBm（未读回）', '单帧100Hz，启动复位配置 +2.5 dBm（未读回）')[self.ble_rf_disabled]} · "
                 f"蓝牙初始化{'开启' if self.ble_init else '关闭'} · "
                 f"{light} · "
+                f"热膜{'高速10点平均（4000 SPS，少点按实际平均）' if self.hotfilm_average else '原采集方式（2000 SPS 单次）'} · "
                 f"MIMU {'延时重试与后台恢复' if self.mimu_recovery else '常规启动（单次检测）'} · "
                 f"{'详细诊断开启' if self.acquisition_debug else '日常运行'} · Raw 100 Hz · SWD {self.swd_speed} kHz")
 
@@ -64,6 +66,7 @@ class FirmwareSettings:
                 f"-DENABLE_BOARD_CHECK={self.board_check}",
                 f"-DENABLE_MIMU_RECOVERY={settings.mimu_recovery}",
                 f"-DENABLE_ACQUISITION_DEBUG={0 if self.board_check else self.acquisition_debug}",
+                f"-DHOTFILM_FAST_AVERAGE={settings.hotfilm_average}",
                 "-DPPG_SAMPLE_RATE=100", "-DENABLE_RAW_DATA_PACKET=1",
                 f"-DPPG_DEFAULT_CHANNEL={settings.channel}",
                 f"-DENABLE_BLE_CONFIG={0 if settings.ble_rf_disabled else settings.ble_init}",

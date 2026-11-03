@@ -21,6 +21,7 @@
 #include "string.h"
 #include <stdio.h>
 #include "ADC_ADS124.h"
+#include "hotfilm_average.h"
 #include "MIMU.h"
 #include "MAX30101.h"
 #include "MAX30101_2.h"
@@ -74,6 +75,11 @@ uint8_t DOUT[4] = {0, 0, 0, 0};
 uint8_t allData[50] = {0};
 static uint8_t statusData[STATUS_PACKET_LEN] = {0};
 static uint16_t raw_packet_seq = 0;
+#if HOTFILM_FAST_AVERAGE
+static uint8_t hf_tx_data[PACKET_LEN];
+static uint8_t hf_tx_pending;
+static uint8_t hf_ut_initialized;
+#endif
 #if BLE_BATCH5
 #include "raw_batch.h"
 static RawBatch raw_batch;
@@ -365,6 +371,20 @@ int main(void)
   /* 4. 启动定时器 (最后一步开启中断) */
   ADC_1to4Voltage_flag = 0;
 
+#if HOTFILM_FAST_AVERAGE
+  HF_ADC_Init();
+  HF_ADC_InitIO();
+  {
+      static const uint8_t line[] = "[ADC] acquisition=fast-average rate=4000 filter=sinc3 Ut=10 Uc=1; partial=actual-count zero=hold; STATUS ADC errors=count degraded rounds; waiting for first Ut values\r\n";
+      HAL_UART_Transmit(&huart2, (uint8_t *)line, sizeof(line) - 1, 100);
+  }
+#else
+  {
+      static const uint8_t line[] = "[ADC] acquisition=single-shot rate=2000 filter=sinc3 Ut=1 Uc=1\r\n";
+      HAL_UART_Transmit(&huart2, (uint8_t *)line, sizeof(line) - 1, 100);
+  }
+#endif
+
 #if BLE_RF_EXPERIMENT || BLE_POWER_EXPERIMENT
   RF_Start();
 #endif
@@ -385,6 +405,49 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
+#if HOTFILM_FAST_AVERAGE
+    /* STATUS偶尔占用串口时等待DMA空闲，不因短暂BUSY丢弃整帧。
+     * allData暂存待发帧，hf_tx_data在DMA完成前不再修改。 */
+    if (hf_tx_pending && huart2.gState == HAL_UART_STATE_READY) {
+        uint32_t irq_mask = __get_PRIMASK();
+        __disable_irq();
+        memcpy(hf_tx_data, allData, PACKET_LEN);
+        HAL_StatusTypeDef result = HAL_UART_Transmit_DMA(&huart2, hf_tx_data, PACKET_LEN);
+        if (result == HAL_OK) {
+            raw_diag_tx_start_counter++;
+            raw_diag_dma_tx_kind = 1;
+            hf_tx_pending = 0;
+        } else if (result != HAL_BUSY) {
+            raw_diag_tx_error_counter++;
+            hf_tx_pending = 0;
+        }
+        __set_PRIMASK(irq_mask);
+    }
+    HF_ADC_Frame hf_frame;
+    uint8_t hf_got_frame = 0;
+    if (!hf_tx_pending) {
+        uint32_t irq_mask = __get_PRIMASK();
+        __disable_irq();
+        hf_got_frame = HF_ADC_TakeFrame(&hf_frame);
+        __set_PRIMASK(irq_mask);
+    }
+    if (hf_got_frame) {
+        memcpy(&allData[2], hf_frame.adc, sizeof(hf_frame.adc));
+        raw_packet_seq = hf_frame.sequence;
+        hf_ut_initialized = hf_frame.ut_initialized;
+        if (mimu_ready) { ACC_6BytesRead(); GYRO_6BytesRead(); }
+        ADC_1to4Voltage_flag = 4;
+    }
+    raw_diag_adc_error_counter = HF_ADC_ErrorCount();
+    /* 未获得两路Ut首个有效值时仍上报状态，不能将初始0伪装成测量。 */
+    if (!hf_ut_initialized && raw_diag_status_pending && huart2.gState == HAL_UART_STATE_READY) {
+        BuildStatusFrame();
+        if (HAL_UART_Transmit_DMA(&huart2, statusData, STATUS_PACKET_LEN) == HAL_OK) {
+            raw_diag_dma_tx_kind = 2;
+            raw_diag_status_pending = 0;
+        }
+    }
+#endif
     MIMU_PollRecovery();
     Acquisition_DebugPoll();
 #if BLE_RF_EXPERIMENT || BLE_POWER_EXPERIMENT
@@ -650,6 +713,26 @@ int main(void)
 
       /* --- 7. DMA 发送 (35 字节) --- */
 #if (ENABLE_RAW_DATA_PACKET)
+#if HOTFILM_FAST_AVERAGE
+      if (hf_ut_initialized) {
+          raw_diag_frame_counter++;
+#if BLE_BATCH5
+          /* 批量实验沿用其自己的稳定DMA缓冲区。 */
+          uint32_t irq_mask = __get_PRIMASK();
+          __disable_irq();
+          int batch_ready = RawBatch_Push(&raw_batch, allData, huart2.gState == HAL_UART_STATE_READY);
+          if (batch_ready == 1) {
+              HAL_StatusTypeDef result = HAL_UART_Transmit_DMA(&huart2, raw_batch.tx, sizeof(raw_batch.tx));
+              if (result == HAL_OK) { raw_diag_tx_start_counter += 5; raw_diag_dma_tx_kind = 1; }
+              else if (result == HAL_BUSY) raw_diag_tx_busy_counter += 5;
+              else raw_diag_tx_error_counter += 5;
+          } else if (batch_ready < 0) raw_diag_tx_busy_counter += 5;
+          __set_PRIMASK(irq_mask);
+#else
+          hf_tx_pending = 1;
+#endif
+      }
+#else
       raw_diag_frame_counter++;
 #if BLE_BATCH5
       /* Short critical section: serialize UART completion and batch ownership.
@@ -680,6 +763,7 @@ int main(void)
       }
 #endif /* BLE_BATCH5 */
       raw_packet_seq++;
+#endif /* HOTFILM_FAST_AVERAGE */
 #endif
 
       /* --- 8. 清除标志位 --- */
@@ -841,6 +925,9 @@ static void WriteU32BE(uint8_t *dst, uint32_t value)
 static void BuildStatusFrame(void)
 {
   uint8_t pos = 3;
+#if HOTFILM_FAST_AVERAGE
+  raw_diag_adc_error_counter = HF_ADC_ErrorCount();
+#endif
 
   statusData[0] = 0xAA;
   statusData[1] = STATUS_HEADER_BYTE_1;
@@ -959,7 +1046,12 @@ static void Acquisition_DebugADC(const char *phase)
     HAL_GPIO_WritePin(SPI1_NSS_GPIO_Port, SPI1_NSS_Pin, GPIO_PIN_SET);
     HAL_Delay(1);
     uint8_t identity_ok = 0, config_ok = 1;
-    const uint8_t expected[] = {0, 0, 0x3C, 0x00, 0x2C, 0x3A, 0x10};
+#if HOTFILM_FAST_AVERAGE
+    const uint8_t expected_rate = 0x0D;
+#else
+    const uint8_t expected_rate = 0x2C;
+#endif
+    const uint8_t expected[] = {0, 0, 0x3C, 0x00, expected_rate, 0x3A, 0x10};
     for (unsigned i = 0; i < sizeof(regs); ++i) {
         uint8_t tx[] = {(uint8_t)(0x20U | regs[i]), 0, 0}, rx[3] = {0};
         HAL_GPIO_WritePin(SPI1_NSS_GPIO_Port, SPI1_NSS_Pin, GPIO_PIN_RESET);
@@ -1204,17 +1296,24 @@ static void PPG_Config_Green_Hardcoded(void)
 // 定时器中断处理
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
+#if HOTFILM_FAST_AVERAGE
+    if (htim == &htim15) { HF_ADC_WindowExpired(); return; }
+#endif
     // TIM16: 触发 ADC 采集 (固定频率)
     if (htim == (&htim16)){
         raw_diag_sample_counter++;
         if ((raw_diag_sample_counter % PPG_SAMPLE_RATE) == 0) {
             raw_diag_status_pending = 1;
         }
+#if HOTFILM_FAST_AVERAGE
+        HF_ADC_Tick((uint16_t)(raw_diag_sample_counter - 1U));
+#else
         if (mimu_ready)
             HAL_GPIO_WritePin(CS_A_G_GPIO_Port, CS_A_G_Pin, GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOA, SPI1_NSS_Pin, GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOA, START_CONV_Pin, GPIO_PIN_SET);
         HAL_GPIO_WritePin(GPIOA, START_CONV_Pin, GPIO_PIN_RESET);
+#endif
     }
 }
 
@@ -1227,6 +1326,10 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
 #endif
     if(GPIO_Pin == DRDY_Pin){
         raw_diag_adc_drdy_counter++;
+#if HOTFILM_FAST_AVERAGE
+        HF_ADC_DataReady();
+        return;
+#endif
         HAL_GPIO_WritePin(GPIOA, SPI1_NSS_Pin, GPIO_PIN_RESET);
 
         if(ADC_1to4Voltage_flag == 0){

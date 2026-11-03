@@ -31,6 +31,7 @@ class DiagnosticSnapshot:
     pc_raw_total_candidates: int = 0
     pc_raw_invalid_candidates: int = 0
     pc_raw_invalid_delta: int = 0
+    adc_error_delta: int = 0
 
 
 @dataclass
@@ -119,6 +120,7 @@ class RawQualityStats:
         self._pc_raw_invalid_candidates = max(int(raw_invalid), 0)
 
     def observe_status(self, status: StatusPacket) -> DiagnosticSnapshot:
+        previous_status = self.latest_status
         self.latest_status = status
         if self._status_baseline_tx_done is None:
             self._status_baseline_tx_done = status.tx_done_counter
@@ -142,6 +144,10 @@ class RawQualityStats:
             pc_raw_total_candidates=self._pc_raw_total_candidates,
             pc_raw_invalid_candidates=self._pc_raw_invalid_candidates,
             pc_raw_invalid_delta=pc_raw_invalid_delta,
+            adc_error_delta=(
+                status.adc_error_counter if status.mcu_time_ms < previous_status.mcu_time_ms
+                else (status.adc_error_counter - previous_status.adc_error_counter) & 0xFFFFFFFF
+            ) if previous_status is not None else 0,
         )
         return self.latest_diagnostic
 

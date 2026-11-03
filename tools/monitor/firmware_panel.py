@@ -89,13 +89,19 @@ class FirmwarePanel(QWidget):
         self.channel = self._combo([("不使用 PPG · 双 IIC 关闭 / PPG 填 0", 0),
                                    ("PPG 1 · IIC1", 1), ("PPG 2 · IIC2", 2)])
         self.ble = self._combo([("保留模块现有配置（推荐）", 0),
-                               ("首次配置 · 每次上电恢复出厂并写项目参数", 1)])
+                               ("首次配置 · 每次上电恢复出厂并写项目参数", 1),
+                               ("不使用蓝牙 · 仅有线采集（保持模块复位）", 2)])
         self.mode = self._combo([("绿光 + 红光 + 红外 · 三路采集", 0),
                                 ("红光 + 红外 · 血氧光模式", 1)])
+        self.hotfilm = self._combo([("原采集方式 · 每路 Ut 单次转换（默认）", 0),
+                                   ("高速 10 点平均 · Ut 4000 SPS → 100 Hz", 1)])
+        self.hotfilm.setToolTip("STM32对每路Ut的10个新ADC结果平均；不足时按实际点数平均，零点保持最近有效值并报警。\n"
+                                "Uc各约10Hz单点；PPG/MIMU及35字节Raw帧保留。烧录后生效，降噪效果需实测。")
         form.addRow("固件用途", self.purpose)
         form.addRow("PPG / IIC 通道", self.channel)
         form.addRow("采集光模式", self.mode)
-        form.addRow("蓝牙初始化", self.ble)
+        form.addRow("蓝牙模式", self.ble)
+        form.addRow("热膜采集方式", self.hotfilm)
         self.output_note = QLabel()
         self.output_note.setWordWrap(True)
         self.output_note.setStyleSheet("color: #98B5CB;")
@@ -119,7 +125,7 @@ class FirmwarePanel(QWidget):
         advanced.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.rf = self._combo([
             ("日常运行 · 保留模块配置", 0),
-            ("射频关闭 · 保持模块硬件复位", 1),
+            ("不使用蓝牙 · 仅有线采集（保持模块复位）", 1),
             ("射频复位三轮 · 连接 / 复位对照", 2),
             ("功率七段 · 写入并尝试读回", 3),
             ("功率自检 · 只读，不设置功率", 4),
@@ -192,17 +198,23 @@ class FirmwarePanel(QWidget):
         selections = ((self.channel, settings.channel), (self.ble, settings.ble_init),
                       (self.mode, settings.work_mode), (self.speed, settings.swd_speed),
                       (self.rf, settings.ble_rf_disabled), (self.purpose, settings.board_check),
-                      (self.mimu, settings.mimu_recovery))
+                      (self.mimu, settings.mimu_recovery), (self.hotfilm, settings.hotfilm_average))
         for combo, value in selections:
             combo.setCurrentIndex(combo.findData(value))
+        if not settings.board_check and settings.ble_rf_disabled == 1:
+            self.ble.setCurrentIndex(self.ble.findData(2))
         self.debug.setChecked(bool(settings.acquisition_debug))
         self.advanced_toggle.setChecked(bool(settings.ble_rf_disabled or settings.acquisition_debug or
                                               not settings.mimu_recovery or settings.swd_speed != 1000))
         self._toggle_advanced(self.advanced_toggle.isChecked())
         for combo, _ in selections:
-            combo.currentIndexChanged.connect(self._update_summary)
+            if combo not in (self.ble, self.rf, self.purpose):
+                combo.currentIndexChanged.connect(self._update_summary)
+        self.ble.currentIndexChanged.connect(self._on_ble_changed)
+        self.rf.currentIndexChanged.connect(self._on_rf_changed)
+        self.purpose.currentIndexChanged.connect(self._on_purpose_changed)
         self.debug.toggled.connect(self._update_summary)
-        self._update_summary()
+        self._on_purpose_changed()
         self.save_button.clicked.connect(self._save)
         self.build_button.clicked.connect(lambda: self.start_build(False))
         self.flash_button.clicked.connect(lambda: self.start_build(True))
@@ -239,13 +251,44 @@ class FirmwarePanel(QWidget):
                 return
         self.status.setText("双路窗口已打开 · 各自选择不同 COM 口并录制；保存到 recordings/wired 与 wireless")
 
+    def _on_ble_changed(self):
+        if not self.purpose.currentData():
+            if self.ble.currentData() == 2 and self.rf.currentData() != 1:
+                self.rf.setCurrentIndex(self.rf.findData(1))
+            elif self.ble.currentData() != 2 and self.rf.currentData() == 1:
+                self.rf.setCurrentIndex(self.rf.findData(0))
+        self._update_summary()
+
+    def _on_rf_changed(self):
+        if not self.purpose.currentData():
+            if self.rf.currentData() == 1:
+                target = 2
+            elif self.rf.currentData() != 0 or self.ble.currentData() == 2:
+                target = 0
+            else:
+                target = self.ble.currentData()
+            if self.ble.currentData() != target:
+                self.ble.setCurrentIndex(self.ble.findData(target))
+        self._update_summary()
+
+    def _on_purpose_changed(self):
+        checking = bool(self.purpose.currentData())
+        self.ble.model().item(self.ble.findData(2)).setEnabled(not checking)
+        if checking and self.ble.currentData() == 2:
+            self.ble.setCurrentIndex(self.ble.findData(0))
+        elif not checking and self.rf.currentData() == 1 and self.ble.currentData() != 2:
+            self.ble.setCurrentIndex(self.ble.findData(2))
+        self._update_summary()
+
     def settings(self):
         if self.purpose.currentData():
             return FirmwareSettings(channel=self.channel.currentData(), ble_init=self.ble.currentData(),
                                     swd_speed=self.speed.currentData(), board_check=1, mimu_recovery=0)
-        return FirmwareSettings(self.channel.currentData(), self.ble.currentData(),
+        ble_init = 0 if self.ble.currentData() == 2 else self.ble.currentData()
+        return FirmwareSettings(self.channel.currentData(), ble_init,
                                 self.mode.currentData(), self.speed.currentData(), self.rf.currentData(),
-                                mimu_recovery=self.mimu.currentData(), acquisition_debug=int(self.debug.isChecked()))
+                                mimu_recovery=self.mimu.currentData(), acquisition_debug=int(self.debug.isChecked()),
+                                hotfilm_average=self.hotfilm.currentData())
 
     def _update_summary(self):
         checking = bool(self.purpose.currentData())
@@ -258,6 +301,9 @@ class FirmwarePanel(QWidget):
             "USB-TTL RX → PA2、GND 共地；TX 与蓝牙 TX 硬件并接 PA3，电脑端勿发送。\n"
             "MAG 固定跳过，未接小板可跳过 PPG。蓝牙连接与数据需用 HJ-380 人工确认。"
             if checking else
+            "仅有线采集：蓝牙模块保持复位；烧录后在采集页选择“有线接收”。\n"
+            "ST-Link：SWDIO → PA13，SWCLK → PA14，GND 共地；建议连接 NRST，主板独立供电。"
+            if self.rf.currentData() == 1 else
             "推荐：MIMU 稳健启动，蓝牙保留现有配置。保存选择后需重新编译烧录才会生效。\n"
             "ST-Link：SWDIO → PA13，SWCLK → PA14，GND 共地；建议连接 NRST，主板独立供电。")
         if not checking and not self.check_panel.stop_listening():
@@ -272,11 +318,15 @@ class FirmwarePanel(QWidget):
             self._advanced_form.labelForField(widget).setVisible(not checking)
         self.mode.setVisible(not checking)
         self._form.labelForField(self.mode).setVisible(not checking)
+        self.hotfilm.setVisible(not checking)
+        self.hotfilm.setEnabled(not checking)
+        self._form.labelForField(self.hotfilm).setVisible(not checking)
         self.dual_button.setVisible(not checking)
-        self.ble.setEnabled(checking or self.rf.currentData() == 0)
-        if not checking and self.rf.currentData() != 0 and self.ble.currentData() != 0:
+        self.ble.setEnabled(checking or self.rf.currentData() in (0, 1))
+        if not checking and self.rf.currentData() not in (0, 1) and self.ble.currentData() != 0:
             self.ble.setCurrentIndex(self.ble.findData(0))
         self.output_note.setText("通信检查结果 · USB-TTL 115200 / 8N1 · MAG 跳过" if checking else
+                                 "Raw 100 Hz · 仅有线 USB-TTL 接收 · 蓝牙保持复位" if self.rf.currentData() == 1 else
                                  "Raw 100 Hz · 持续状态上报 · 自动保存接收日志")
         chosen = self.settings()
         self.summary.setText(chosen.summary())
@@ -291,10 +341,12 @@ class FirmwarePanel(QWidget):
 
     def _preferences(self):
         # 验收构建覆盖运行参数，但保存时保留用户隐藏的高级选择。
-        return FirmwareSettings(channel=self.channel.currentData(), ble_init=self.ble.currentData(),
+        ble_init = 0 if self.ble.currentData() == 2 else self.ble.currentData()
+        return FirmwareSettings(channel=self.channel.currentData(), ble_init=ble_init,
                                 work_mode=self.mode.currentData(), swd_speed=self.speed.currentData(),
                                 ble_rf_disabled=self.rf.currentData(), board_check=self.purpose.currentData(),
-                                mimu_recovery=self.mimu.currentData(), acquisition_debug=int(self.debug.isChecked()))
+                                mimu_recovery=self.mimu.currentData(), acquisition_debug=int(self.debug.isChecked()),
+                                hotfilm_average=self.hotfilm.currentData())
 
     def _prepare(self):
         env = tool_environment()
