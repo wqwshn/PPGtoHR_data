@@ -28,7 +28,7 @@ from PyQt5.QtWidgets import (
     QLabel, QComboBox, QPushButton, QProgressBar, QStatusBar,
     QFrame, QFileDialog, QStackedWidget, QButtonGroup,
     QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QLineEdit,
-    QMessageBox, QSpinBox, QSizePolicy, QPlainTextEdit, QListView, QTabBar,
+    QMessageBox, QSpinBox, QSizePolicy, QPlainTextEdit, QListView, QTabBar, QLayout,
 )
 import pyqtgraph as pg
 
@@ -572,7 +572,8 @@ class MonitorWindow(QMainWindow):
         root = QVBoxLayout(central)
         root.setSpacing(8)
         root.setContentsMargins(8, 4, 8, 4)
-        root.addWidget(self._build_toolbar())
+        self._toolbar = self._build_toolbar()
+        root.addWidget(self._toolbar)
         root.addWidget(self._raw_panel, 1)
 
         # 状态栏
@@ -635,21 +636,16 @@ class MonitorWindow(QMainWindow):
             QComboBox {{ font-size: 10pt; padding: 0 12px; background: {COLOR_BG}; }}
             QComboBox#captureLink {{ min-width: 90px; padding: 0 8px; }}
         """)
-        toolbar = QVBoxLayout(frame)
+        toolbar = QHBoxLayout(frame)
+        toolbar.setSizeConstraint(QLayout.SetMinimumSize)
         toolbar.setContentsMargins(8, 4, 8, 4)
-        toolbar.setSpacing(4)
-        connection_row = QHBoxLayout()
-        recording_row = QHBoxLayout()
-        connection_row.setSpacing(6)
-        recording_row.setSpacing(6)
-        toolbar.addLayout(connection_row)
-        toolbar.addLayout(recording_row)
+        toolbar.setSpacing(6)
         t = TRANSLATIONS[self._lang]
         self._page_title = QLabel(t["panel_raw"])
         self._page_title.setFixedHeight(30)
         self._page_title.setToolTip("热膜显示与保存均为原始信号（不做中值滤波）")
         self._page_title.setStyleSheet("color: #AAB9CA; font-size: 10pt; padding: 0 8px;")
-        connection_row.addWidget(self._page_title)
+        toolbar.addWidget(self._page_title)
         self._combo_link = QComboBox()
         self._combo_link.setObjectName("captureLink")
         self._combo_link.setView(QListView(self._combo_link))
@@ -661,18 +657,18 @@ class MonitorWindow(QMainWindow):
         self._combo_link.setToolTip(t["link_tooltip"])
         self._combo_link.setEnabled(not self._capture_link_locked)
         self._combo_link.currentIndexChanged.connect(self._on_capture_link_changed)
-        connection_row.addWidget(self._combo_link)
+        toolbar.addWidget(self._combo_link)
         self._combo_port = QComboBox()
         self._combo_port.setView(QListView(self._combo_port))
         self._combo_port.setFixedWidth(100)
         self._combo_port.setFixedHeight(30)
-        connection_row.addWidget(self._combo_port)
+        toolbar.addWidget(self._combo_port)
 
-        def button(text, secondary=False, row=connection_row):
+        def button(text, secondary=False):
             btn = QPushButton(text)
             btn.setProperty("secondary", secondary)
             btn.setFixedHeight(30)
-            row.addWidget(btn)
+            toolbar.addWidget(btn)
             return btn
 
         self._btn_connect = button(t["connect"])
@@ -680,27 +676,25 @@ class MonitorWindow(QMainWindow):
         self._btn_disconnect.setEnabled(False)
         self._btn_refresh = button(t["refresh"], True)
         self._btn_refresh.clicked.connect(self.refresh_ports)
-        self._status_dot = StatusDot()
-        connection_row.addWidget(self._status_dot)
-        self._conn_label = QLabel(t["disconnected"])
-        self._conn_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        connection_row.addWidget(self._conn_label, 1)
-        self._btn_lang = button(t["lang"], True)
-        self._btn_lang.clicked.connect(self._toggle_language)
-
-        self._btn_clear = button(t["clear"], True, recording_row)
+        self._btn_clear = button(t["clear"], True)
         self._btn_clear.clicked.connect(self._clear_active_panel)
-        self._btn_save_path = button(t["select_save_path"], True, recording_row)
+        self._btn_save_path = button(t["select_save_path"], True)
         self._btn_save_path.setToolTip(str(self._save_dir))
         self._btn_save_path.clicked.connect(self._browse_save_dir)
-        self._btn_recording_info = button(t["recording_info"], True, recording_row)
+        self._btn_recording_info = button(t["recording_info"], True)
         self._btn_recording_info.clicked.connect(self._open_recording_info)
-        self._btn_marker = button(t["marker"], True, recording_row)
+        self._btn_marker = button(t["marker"], True)
         self._btn_marker.clicked.connect(self._add_marker_active)
-        self._btn_record = button(t["record"], row=recording_row)
+        self._btn_record = button(t["record"])
         self._btn_record.setObjectName("btn_record")
         self._btn_record.clicked.connect(self._toggle_record_active)
-        recording_row.addStretch(1)
+        self._status_dot = StatusDot()
+        toolbar.addWidget(self._status_dot)
+        self._conn_label = QLabel(t["disconnected"])
+        self._conn_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        toolbar.addWidget(self._conn_label, 1)
+        self._btn_lang = button(t["lang"], True)
+        self._btn_lang.clicked.connect(self._toggle_language)
         return frame
 
     def _update_record_button(self):
@@ -872,6 +866,8 @@ class MonitorWindow(QMainWindow):
         self._status_label.setText(t[state])
         if self._combo_port.count() == 1 and self._combo_port.currentData() is None:
             self._combo_port.setItemText(0, t["no_ports"])
+        self._toolbar.layout().activate()
+        self.setMinimumWidth(max(1000, self._toolbar.minimumSizeHint().width() + 16))
 
     # ── 模拟模式 ─────────────────────────────────────────
 
