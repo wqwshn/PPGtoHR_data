@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools/monitor"))
 import pytest
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication
+from PyQt5.QtTest import QTest
 from port_selector import SerialPortComboBox, port_description
 from dashboard import MonitorWindow
 
@@ -45,22 +46,81 @@ def test_usb_first_natural_order_selection_and_disconnect(monkeypatch):
     combo = SerialPortComboBox()
     try:
         combo.refresh_ports()
-        assert [combo.itemData(i) for i in range(combo.count())] == ["COM5", "COM25", "COM1", "COM16"]
+        assert [combo.itemData(i) for i in range(combo.count())
+                if combo.itemData(i)] == ["COM5", "COM25"]
+        assert combo.itemText(combo.count() - 1) == "显示全部串口"
+        assert combo.findData("COM16") == -1
         assert combo.currentData() == "COM5"
         combo.setCurrentIndex(combo.findData("COM25"))
         combo.refresh_ports()
         assert combo.currentData() == "COM25"
         assert "CH343" in combo.toolTip()
         assert "VID:PID" in combo.currentData(Qt.ToolTipRole)
+        combo.setCurrentIndex(combo.count() - 1)
+        assert combo.currentData() == "COM25"
+        assert [combo.itemData(i) for i in range(combo.count())
+                if combo.itemData(i)] == ["COM5", "COM25", "COM1", "COM16"]
+        assert combo.itemText(combo.count() - 1) == "仅显示 USB 串口"
         combo.setCurrentIndex(combo.findData("COM16"))
         combo.refresh_ports()
         assert combo.currentData() == "COM16"  # Explicit virtual-port choices remain usable.
         ports.clear()
         combo.refresh_ports()
-        assert combo.count() == 1 and combo.currentData() is None
+        assert combo.currentData() is None
         assert combo.currentText() == "未发现串口"
     finally:
         combo.close()
+
+
+def test_no_usb_requires_explicit_show_all_and_can_return_to_usb(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    ports = [SimpleNamespace(device="COM16", hwid="BTHENUM\\xxx")]
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda: ports)
+    combo = SerialPortComboBox()
+    try:
+        combo.refresh_ports()
+        assert combo.currentData() is None
+        assert combo.currentText() == "未发现 USB 串口"
+        assert combo.findData("COM16") == -1
+        combo.setCurrentIndex(combo.count() - 1)
+        assert combo.currentData() == "COM16"
+        combo.set_language("en")
+        assert combo.itemText(combo.count() - 1) == "Show USB ports only"
+        combo.setCurrentIndex(combo.count() - 1)
+        assert combo.currentData() is None
+        assert combo.currentText() == "No USB ports found"
+        assert combo.itemText(combo.count() - 1) == "Show all ports"
+        combo.refresh_ports("en")
+        assert combo.findData("COM16") == -1
+    finally:
+        combo.close()
+
+
+@pytest.mark.parametrize("style", ["Windows", "Fusion"])
+def test_popup_filter_click_keeps_a_real_port_selected(monkeypatch, style):
+    app = QApplication.instance() or QApplication([])
+    previous_style = app.style().objectName()
+    app.setStyle(style)
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [
+        usb("COM25", "CH343"), SimpleNamespace(device="COM16", hwid="BTHENUM\\xxx")])
+    combo = SerialPortComboBox()
+    try:
+        combo.refresh_ports()
+        combo.show()
+        combo.showPopup()
+        app.processEvents()
+        for expect_all in (True, False):
+            view = combo.view()
+            index = combo.model().index(combo.count() - 1, 0)
+            QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(index).center())
+            app.processEvents()
+            assert combo.currentData() == "COM25"
+            assert (combo.findData("COM16") >= 0) == expect_all
+            assert view.isVisible()
+        combo.hidePopup()
+    finally:
+        combo.close()
+        app.setStyle(previous_style)
 
 
 def test_connected_refresh_and_language_preserve_port_without_rescanning(monkeypatch):

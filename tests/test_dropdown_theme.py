@@ -21,8 +21,8 @@ from workbench import Workbench
 def test_application_dropdowns_match_firmware_dark_theme(monkeypatch, tmp_path, style, location):
     monkeypatch.setattr(FirmwareSettings, "load", classmethod(lambda cls: cls()))
     monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [
-        SimpleNamespace(device="COM_TEST1", description="Test port 1"),
-        SimpleNamespace(device="COM_TEST2", description="Test port 2")])
+        SimpleNamespace(device="COM_TEST1", description="Test port 1", hwid="USB VID:PID=1234:5678"),
+        SimpleNamespace(device="COM_TEST2", description="Test port 2", hwid="USB VID:PID=1234:5678")])
     app = QApplication.instance() or QApplication([])
     previous_style = app.style().objectName()
     app.setStyle(style)

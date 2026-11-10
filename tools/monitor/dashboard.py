@@ -858,8 +858,6 @@ class MonitorWindow(QMainWindow):
         self._conn_label.setText(t[state])
         self._status_label.setText(t[state])
         self._combo_port.set_language(self._lang)
-        if self._combo_port.count() == 1 and self._combo_port.currentData() is None:
-            self._combo_port.setItemText(0, t["no_ports"])
         self._toolbar.layout().activate()
         self.setMinimumWidth(max(1000, self._toolbar.minimumSizeHint().width() + 16))
 

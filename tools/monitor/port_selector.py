@@ -1,7 +1,7 @@
 """串口按系统提供的设备信息分类；不打开端口探测设备。"""
 import re
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import QComboBox, QListView, QStyle, QStyleOptionComboBox, QStylePainter
 
 
@@ -40,41 +40,76 @@ class SerialPortComboBox(QComboBox):
     """收起时只显示端口号，展开时显示分类和设备名。"""
 
     _PORT_ROLE = Qt.UserRole + 1
+    _TOGGLE_ROLE = Qt.UserRole + 2
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._ports = None
+        self._language = "zh"
+        self._show_all = False
+        self._selected_port = None
         self.setView(QListView(self))
-        self.currentIndexChanged.connect(self._update_tooltip)
+        self.currentIndexChanged.connect(self._on_index_changed)
 
     def refresh_ports(self, language: str = "zh") -> None:
         from serial.tools.list_ports import comports
 
-        selected = self.currentData()
-        ports = sorted(comports(), key=lambda port: (
+        self._language = language
+        self._ports = sorted(comports(), key=lambda port: (
             port_description(port, language)[0],
             [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", port.device)]))
-        self.clear()
-        for port in ports:
-            _, label, tooltip = port_description(port, language)
-            self.addItem(label, port.device)
-            index = self.count() - 1
-            self.setItemData(index, port, self._PORT_ROLE)
-            self.setItemData(index, tooltip, Qt.ToolTipRole)
-        if not ports:
-            self.addItem("未发现串口" if language == "zh" else "No ports found", None)
-        index = self.findData(selected)
-        if index >= 0:
-            self.setCurrentIndex(index)
+        self._populate(self.currentData())
+
+    def _populate(self, selected) -> None:
+        language = self._language
+        ports = [port for port in self._ports
+                 if self._show_all or port_description(port, language)[0] == 0]
+        blocked = self.blockSignals(True)
+        try:
+            self.clear()
+            for port in ports:
+                _, label, tooltip = port_description(port, language)
+                self.addItem(label, port.device)
+                index = self.count() - 1
+                self.setItemData(index, port, self._PORT_ROLE)
+                self.setItemData(index, tooltip, Qt.ToolTipRole)
+            if not ports:
+                if self._show_all:
+                    text = "未发现串口" if language == "zh" else "No ports found"
+                else:
+                    text = "未发现 USB 串口" if language == "zh" else "No USB ports found"
+                self.addItem(text, None)
+            self.addItem(self._toggle_text(), None)
+            self.setItemData(self.count() - 1, True, self._TOGGLE_ROLE)
+            index = self.findData(selected) if selected else -1
+            self.setCurrentIndex(index if index >= 0 else 0)
+            self._selected_port = self.currentData()
+        finally:
+            self.blockSignals(blocked)
         self._update_tooltip()
 
     def set_language(self, language: str) -> None:
-        for index in range(self.count()):
-            port = self.itemData(index, self._PORT_ROLE)
-            if port is not None:
-                _, label, tooltip = port_description(port, language)
-                self.setItemText(index, label)
-                self.setItemData(index, tooltip, Qt.ToolTipRole)
+        self._language = language
+        if self._ports is not None:
+            self._populate(self.currentData())
+
+    def _toggle_text(self) -> str:
+        if self._show_all:
+            return "仅显示 USB 串口" if self._language == "zh" else "Show USB ports only"
+        return "显示全部串口" if self._language == "zh" else "Show all ports"
+
+    def _on_index_changed(self, index: int) -> None:
+        if self.itemData(index, self._TOGGLE_ROLE):
+            self._show_all = not self._show_all
+            self._populate(self._selected_port)
+            QTimer.singleShot(0, self._reopen_popup)
+            return
+        self._selected_port = self.currentData()
         self._update_tooltip()
+
+    def _reopen_popup(self) -> None:
+        if self.isEnabled() and self.isVisible():
+            self.showPopup()
 
     def _update_tooltip(self) -> None:
         self.setToolTip(self.currentData(Qt.ToolTipRole) or self.currentText())
