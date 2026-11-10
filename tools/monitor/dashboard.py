@@ -33,6 +33,7 @@ from PyQt5.QtWidgets import (
 import pyqtgraph as pg
 
 from protocol import HRPacket
+from port_selector import SerialPortComboBox
 from recording_naming import (
     MOTION_SCENARIOS, SIGNAL_SCENARIOS,
     is_signal_scenario,
@@ -658,8 +659,7 @@ class MonitorWindow(QMainWindow):
         self._combo_link.setEnabled(not self._capture_link_locked)
         self._combo_link.currentIndexChanged.connect(self._on_capture_link_changed)
         toolbar.addWidget(self._combo_link)
-        self._combo_port = QComboBox()
-        self._combo_port.setView(QListView(self._combo_port))
+        self._combo_port = SerialPortComboBox()
         self._combo_port.setFixedWidth(100)
         self._combo_port.setFixedHeight(30)
         toolbar.addWidget(self._combo_port)
@@ -745,15 +745,8 @@ class MonitorWindow(QMainWindow):
 
     def refresh_ports(self):
         """刷新串口列表"""
-        t = TRANSLATIONS[self._lang]
-        import serial.tools.list_ports
-        self._combo_port.clear()
-        ports = [p.device for p in serial.tools.list_ports.comports()]
-        if ports:
-            for port in ports:
-                self._combo_port.addItem(port, port)
-        else:
-            self._combo_port.addItem(t["no_ports"], None)
+        if not self._connected:
+            self._combo_port.refresh_ports(self._lang)
 
     def set_connected(self, connected: bool):
         """更新连接状态 UI"""
@@ -864,6 +857,7 @@ class MonitorWindow(QMainWindow):
         state = "simulated" if self._simulating else "connected" if self._connected else "disconnected"
         self._conn_label.setText(t[state])
         self._status_label.setText(t[state])
+        self._combo_port.set_language(self._lang)
         if self._combo_port.count() == 1 and self._combo_port.currentData() is None:
             self._combo_port.setItemText(0, t["no_ports"])
         self._toolbar.layout().activate()
