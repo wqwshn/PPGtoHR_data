@@ -4,6 +4,8 @@ STM32L452CEU6 固件与 PyQt5 数据采集工作台，支持 MAX30101 三路PPG�
 
 ## 快速开始（Windows）
 
+**独立实时分析**可双击 `start_analysis.bat`。在顶栏选择「模拟信号」即可试用；也可在命令行运行 `start_analysis.bat --simulate`。左侧查看传感器波形，右侧比较 HF、ACC 两条路径的滤后 PPG 频谱。[界面与操作说明](docs/上位机UI说明文档.md#独立实时频谱分析)
+
 准备64位Python **3.11**（也支持3.10/3.12），在仓库根目录执行：
 
 ```powershell

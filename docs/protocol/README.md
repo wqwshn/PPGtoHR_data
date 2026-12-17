@@ -1,6 +1,6 @@
 # 协议与链路诊断
 
-- [Raw 数据质量检测](raw_data_quality_detection.md)
-- [当前录制文件格式](../acquisition/原始数据录制文件结构说明.md)
-
-当前 Raw 数据包为 35 字节，STATUS 包为 69 字节。上位机保留 HJ-380 握手与 From 前缀剥离，并可解析远程新增的 RF/功率事件。协议常量以 `tools/monitor/protocol.py` 和 `rf_events.py` 为准。
+- [采集运行监测与故障诊断](采集运行监测与故障诊断.md) · 现场检查、故障定位、日志和实板验收
+- [Raw 链路质量](raw_data_quality_detection.md)：STATUS 版本、序号缺口和计数器诊断。
+- [录制文件格式](../acquisition/原始数据录制文件结构说明.md)：主 CSV、缺失样本及伴随文件。
+- [固件帧常量](../../Core/Inc/main.h) · [上位机协议解析](../../tools/monitor/protocol.py) · [RF 事件](../../tools/monitor/rf_events.py)
