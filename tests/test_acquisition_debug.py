@@ -23,7 +23,7 @@ def quiet_acquisition_sim(tmp_path_factory):
     return compile_acquisition(tmp_path_factory.mktemp("acquisition-quiet"), debug=0)
 
 
-def compile_acquisition(folder, debug=1, fast=0):
+def compile_acquisition(folder, debug=1, fast=0, mode=0):
     clang, node = shutil.which("clang"), shutil.which("node")
     if not clang or not node:
         pytest.skip("Clang wasm32 and Node are required")
@@ -37,7 +37,7 @@ def compile_acquisition(folder, debug=1, fast=0):
 #include <stdint.h>
 #define PPG_DEFAULT_CHANNEL 2
 #define PPG_CH2 2
-#define CURRENT_WORK_MODE 0
+#define MODE_GREEN_ONLY 2
 #define MODE_SPO2 1
 #define ENABLE_RAW_DATA_PACKET 1
 #define HAL_OK 0
@@ -135,10 +135,23 @@ uint8_t IIC_Read_Byte(uint8_t ack) {
         case 0x11:return 0x13; case 0x12:return 0x02; default:return 0;
     }
 }
-uint8_t IIC2_Read_Byte(uint8_t ack) {return IIC_Read_Byte(ack);}
-uint8_t PPG_ReadOneByte(unsigned reg) {return HOTFILM_FAST_AVERAGE ? (reg==4 ? 1 : 0) : 255;}
-void PPG_ReadFIFO_Burst(uint8_t *buf, unsigned n) {
-    unsigned i=0; while(n--) { *buf++=HOTFILM_FAST_AVERAGE && i%3==2 ? (uint8_t)(32*(i/3+1)) : 0; i++; }
+static unsigned burst_index, emulate, no_samples, overflow;
+void PPG_WriteOneByte(unsigned reg, unsigned data) {}
+uint8_t IIC2_Read_Byte(uint8_t ack) {
+    if (HOTFILM_FAST_AVERAGE || emulate) {
+        unsigned i=burst_index++; if (!ack) burst_index=0;
+        if (selected_reg==4) return i==1 ? overflow : (i==0 && !no_samples ? 1 : 0);
+#if CURRENT_WORK_MODE == MODE_GREEN_ONLY
+        switch (selected_reg) {
+            case 0x0a:return 0x73; case 0x08:return 0x5F;
+            case 0x0c:case 0x0d:case 0x12:return 0;
+            case 0x0e:case 0x0f:return 0xff;
+            case 0x11:return 3;
+        }
+#endif
+        if (selected_reg==7) return i%3==2 ? (uint8_t)(32*(i/3+1)) : 0;
+    }
+    return IIC_Read_Byte(ack);
 }
 uint8_t CheckXOR(uint8_t *buf, uint8_t n) {return 0;}
 static uint8_t *last_dma_data;
@@ -183,6 +196,7 @@ void Test_Pump(void) {
 '''
     source += main.split("  while (1)\n  {", 1)[1].split("    MIMU_PollRecovery();", 1)[0]
     source += "\n}\n#endif\n"
+    source += main.split("/* HEALTH 状态开始 */")[1].split("/* HEALTH 状态结束 */")[0]
     source += '\n#include "sample_rate_config.h"\n' + defines + "\n" + diagnostics
     source += r'''
 unsigned Test_PPG(unsigned ch, unsigned fail, unsigned low, unsigned bad) {
@@ -196,6 +210,7 @@ void Test_Poll(unsigned ms, unsigned frames, unsigned busy, unsigned done) {
     Acquisition_DebugPoll();
 }
 unsigned Test_Packet(unsigned state) {
+    if (HOTFILM_FAST_AVERAGE) channel=2;
     tx_count=0; ADC_1to4Voltage_flag=state;
 '''
     source += packet + "\nreturn tx_count;\n}\n"
@@ -208,6 +223,16 @@ unsigned Test_Packet(unsigned state) {
     write = re.search(r"void MAX2_WriteOneByte\([^}]+\}", driver).group()
     source += "\n" + write.replace("IIC2_", "Probe_")
     source += r'''
+unsigned Test_Green(unsigned ms, unsigned nack, unsigned empty, unsigned lost) {
+    channel=2; emulate=1; tick=ms; ack_index=0; fail_ack=nack; no_samples=empty; overflow=lost;
+    Test_Packet(4);
+    return ppg_fault;
+}
+unsigned Test_Q4(void) {return (allData[22]<<16) | (allData[23]<<8) | allData[24];}
+unsigned Test_Other(void) {return allData[25]|allData[26]|allData[27]|allData[28]|allData[29]|allData[30];}
+unsigned Test_Total(void) {return raw_diag_ppg_fifo_sample_total_counter;}
+unsigned Test_Recovered(void) {return ppg_recoveries;}
+unsigned Test_Lost(void) {return ppg_lost;}
 unsigned Test_Idle(unsigned held) {
     driver_probe=1; external_scl_low=held; port2.ODR=3;
     MAX2_WriteOneByte(0x06,0);
@@ -224,7 +249,7 @@ void Test_Live(unsigned ms, unsigned failed, unsigned low, unsigned busy, unsign
     path, wasm = folder / "probe.c", folder / "probe.wasm"
     path.write_text(source, encoding="utf-8")
     subprocess.run([clang, "--target=wasm32", "-nostdlib", "-O0", str(path),
-                    f"-I{ROOT / 'Core/Inc'}", f"-DENABLE_ACQUISITION_DEBUG={debug}", f"-DHOTFILM_FAST_AVERAGE={fast}", "-Wl,--no-entry", "-Wl,--allow-undefined",
+                    f"-I{ROOT / 'Core/Inc'}", f"-DCURRENT_WORK_MODE={mode}", f"-DENABLE_ACQUISITION_DEBUG={debug}", f"-DHOTFILM_FAST_AVERAGE={fast}", "-Wl,--no-entry", "-Wl,--allow-undefined",
                     "-Wl,--export-all", "-o", str(wasm)], check=True, capture_output=True)
     runner = folder / "run.cjs"
     runner.write_text(r'''
@@ -356,3 +381,29 @@ def test_quiet_runtime_disables_periodic_diagnostics_but_keeps_adc_verification(
     assert "DEBUG-ppg-live" not in data["output"] and "NO_FRAME" not in data["output"]
     assert "identity=FAIL config=FAIL" in data["output"]
     assert "RX=" not in data["output"]
+
+@pytest.fixture(scope="module")
+def green_sim(tmp_path_factory):
+    return compile_acquisition(tmp_path_factory.mktemp("green-raw"), debug=0, mode=2)
+
+
+@pytest.mark.parametrize("nack,stage", [(1, 2), (2, 3), (3, 4), (4, 2), (5, 3), (6, 4)])
+def test_green_only_checked_reads_hold_on_nack_and_recover(green_sim, nack, stage):
+    result = green_sim(["Test_Green", 0, 0, 0, 0], ["Test_Q4"], ["Test_Other"],
+                       ["Test_Green", 10, nack, 0, 0], ["Test_Total"], ["Test_Q4"],
+                       ["Test_Green", 20, nack, 0, 0], ["Test_Total"],
+                       *[["Test_Green", 1020 + 10*i, 0, 0, 0] for i in range(23)],
+                       ["Test_Total"], ["Test_Recovered"], ["Test_Q4"])["results"]
+    assert result[:8] == [0, 32 * 16, 0, stage, 1, 32 * 16, stage, 1]
+    assert result[-3:] == [2, 1, 32 * 16]
+
+
+def test_frozen_fifo_and_hardware_overflow_are_distinct(green_sim):
+    empty = green_sim(*[["Test_Green", 10*i, 0, 1, 0] for i in range(100)])["results"]
+    assert empty == [0] * 99 + [7]
+    assert green_sim(["Test_Green", 0, 0, 0, 4], ["Test_Lost"], ["Test_Total"])["results"] == [8, 4, 0]
+
+def test_single_address_nack_retries_next_cycle_without_reconfiguring(green_sim):
+    calls = [["Test_Green", 10, 1, 0, 0], ["Test_Green", 20, 0, 0, 0],
+             ["Test_Recovered"], ["Test_Total"]]
+    assert green_sim(*calls)["results"] == [2, 0, 1, 1]

@@ -30,14 +30,44 @@ SIGNAL_SCENARIOS: tuple[tuple[str, str], ...] = (
     ("接近度/接触压力测试（下到上：接近度→接触压力）", "PnP_up"),
     ("滑移测试", "huayi"),
 )
-SCENARIO_OPTIONS = MOTION_SCENARIOS + SIGNAL_SCENARIOS
-_SCENARIO_TOKENS = frozenset(token for _, token in SCENARIO_OPTIONS)
+PATTERN_RECOGNITION_SCENARIOS: tuple[tuple[str, str, str], ...] = (
+    ("静息放松", "Resting", "RST"),
+    ("握力计", "Handgrip", "HG"),
+    ("单手刷手机", "Smartphone scrolling", "SPS"),
+    ("敲键盘", "Typing", "TYP"),
+    ("执笔写字", "Handwriting", "HW"),
+    ("用鼠标", "Mouse operating", "MO"),
+    ("腕部背伸掌屈", "Wrist extension–flexion", "WEF"),
+    ("拧瓶盖", "Bottle-cap twisting", "BCT"),
+    ("跑步", "Running", "RUN"),
+    ("开合跳", "Jumping jacks", "JJ"),
+    ("跳绳", "Rope skipping", "RS"),
+)
+SPORT_HR_SCENARIOS: tuple[tuple[str, str], ...] = (
+    ("力量训练（手部弯曲类）", "strength"),
+    ("跳绳", "rope"),
+    ("HIIT", "hiit"),
+    ("跑步", "run"),
+    ("静息基线 / 试采", "rest"),
+)
+SCENARIO_OPTIONS = MOTION_SCENARIOS + SIGNAL_SCENARIOS + tuple(
+    (label, token) for label, _, token in PATTERN_RECOGNITION_SCENARIOS
+)
+_SCENARIO_TOKENS = frozenset(
+    token for _, token in (SCENARIO_OPTIONS + SPORT_HR_SCENARIOS)
+)
 _SIGNAL_TOKENS = frozenset(token for _, token in SIGNAL_SCENARIOS)
+_PATTERN_RECOGNITION_TOKENS = frozenset(token for _, _, token in PATTERN_RECOGNITION_SCENARIOS)
+_SPORT_HR_TOKENS = frozenset(token for _, token in SPORT_HR_SCENARIOS)
 _SUBJECT_RE = re.compile(r"^[A-Z]{1,8}$")
 
 
 def is_signal_scenario(token: str) -> bool:
     return token in _SIGNAL_TOKENS
+
+
+def is_pattern_recognition_scenario(token: str) -> bool:
+    return token in _PATTERN_RECOGNITION_TOKENS
 
 
 @dataclass(frozen=True)
@@ -49,6 +79,7 @@ class RecordingMetadata:
     trial: int
     subject: str
     record_date: date
+    subdir: str = ""
 
 
 @dataclass(frozen=True)
@@ -59,6 +90,22 @@ class RecordingPaths:
     raw_path: Path
     status_path: Path
     marker_path: Path
+    polar_hr_path: Path = Path()
+    polar_ecg_path: Path = Path()
+
+    def __post_init__(self) -> None:
+        if self.polar_hr_path == Path():
+            object.__setattr__(
+                self,
+                "polar_hr_path",
+                self.raw_path.with_name(f"{self.raw_path.stem}_polar_hr{self.raw_path.suffix}"),
+            )
+        if self.polar_ecg_path == Path():
+            object.__setattr__(
+                self,
+                "polar_ecg_path",
+                self.raw_path.with_name(f"{self.raw_path.stem}_polar_ecg{self.raw_path.suffix}"),
+            )
 
 
 def validate_metadata(metadata: RecordingMetadata) -> None:
@@ -80,11 +127,19 @@ def build_recording_paths(metadata: RecordingMetadata) -> RecordingPaths:
     validate_metadata(metadata)
     if is_signal_scenario(metadata.scenario_token):
         day = metadata.record_date.strftime("%Y%m%d")
-        directory = Path(metadata.save_root) / day
+        root = Path(metadata.save_root)
+        if metadata.subdir:
+            root = root / metadata.subdir
+        directory = root / day
         stem = f"{metadata.scenario_token}{metadata.trial}_{day}"
     else:
         day = metadata.record_date.strftime("%m%d")
-        directory = Path(metadata.save_root) / f"{day}-{metadata.subject}"
+        root = Path(metadata.save_root)
+        if metadata.subdir:
+            root = root / metadata.subdir
+        elif is_pattern_recognition_scenario(metadata.scenario_token):
+            root = root / "pattern_recognition"
+        directory = root / f"{day}-{metadata.subject}"
         stem = f"{metadata.scenario_token}{metadata.trial}_{metadata.subject}_{day}"
     raw_path = directory / f"{stem}.csv"
     return RecordingPaths(
@@ -92,6 +147,8 @@ def build_recording_paths(metadata: RecordingMetadata) -> RecordingPaths:
         raw_path=raw_path,
         status_path=directory / f"{stem}_status.csv",
         marker_path=directory / f"{stem}_markers.csv",
+        polar_hr_path=directory / f"{stem}_polar_hr.csv",
+        polar_ecg_path=directory / f"{stem}_polar_ecg.csv",
     )
 
 
@@ -115,8 +172,14 @@ def suggest_next_trial(metadata: RecordingMetadata) -> int:
 
 def ensure_recording_available(paths: RecordingPaths) -> None:
     """Raise FileExistsError if any member of the recording family exists."""
-    for path in (paths.raw_path, paths.status_path, paths.marker_path,
-                 paths.raw_path.with_name(paths.raw_path.stem + "_processing.json"),
-                 paths.raw_path.with_name(paths.raw_path.stem + "_rf_events.csv")):
+    for path in (
+        paths.raw_path,
+        paths.status_path,
+        paths.marker_path,
+        paths.polar_hr_path,
+        paths.polar_ecg_path,
+        paths.raw_path.with_name(paths.raw_path.stem + "_processing.json"),
+        paths.raw_path.with_name(paths.raw_path.stem + "_rf_events.csv"),
+    ):
         if path.exists():
             raise FileExistsError(f"录制文件已存在: {path}")

@@ -71,13 +71,21 @@ class RawQualityStats:
         self._pc_raw_invalid_candidates = 0
         self._last_snapshot_raw_invalid = 0
 
+    def rebase(self) -> None:
+        """Start a new device sequence without rewinding an active recording."""
+        self.last_sequence = None
+        self.latest_status = None
+        self._status_baseline_tx_done = None
+        self._status_baseline_received = None
+        self._last_snapshot_raw_invalid = 0
+
     def observe(self, sequence: int) -> int:
         sequence &= 0xFFFF
         self.received_count += 1
 
         if self.last_sequence is None:
             self.last_sequence = sequence
-            self.expected_count = 1
+            self.expected_count += 1
             self.latest_sequence_observation = SequenceObservation(
                 sequence=sequence,
                 accepted=True,

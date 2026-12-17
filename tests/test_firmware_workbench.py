@@ -40,7 +40,10 @@ def test_settings_roundtrip_and_explicit_compiler_definitions(tmp_path):
 
 
 @pytest.mark.parametrize("values", [{"channel": 3}, {"ble_init": "1;bad"},
-                                    {"work_mode": 2}, {"swd_speed": 999}])
+                                    {"work_mode": 3}, {"swd_speed": 999},
+                                    {"sport_hr": 3}, {"sport_hr": 1, "board_check": 1},
+                                    {"sport_hr": 2, "board_check": 1},
+                                    {"sport_hr": 1, "channel": 1}, {"sport_hr": 2, "channel": 1}])
 def test_invalid_firmware_settings_are_rejected(values):
     with pytest.raises(ValueError):
         FirmwareSettings(**values)

@@ -84,9 +84,11 @@ PPG_AVG_SCALE = 1 << PPG_AVG_FRAC_BITS
 
 # 1Hz Raw 链路诊断 STATUS 帧常量 (Phase A)
 STATUS_HEADER_BYTE_1 = 0xDD
-RAW_DIAG_PROTOCOL_VERSION = 3
+RAW_DIAG_PROTOCOL_VERSION = 4
+HEALTH_HEADER_BYTE_1 = 0xDE
+HEALTH_PACKET_LEN = 53
 STATUS_PACKET_LEN = 73
-STATUS_PACKET_LENGTHS = {1: 69, 2: 69, 3: 73}
+STATUS_PACKET_LENGTHS = {1: 69, 2: 69, 3: 73, 4: 73}
 STATUS_XOR_START = 2
 STATUS_XOR_END = 70
 STATUS_XOR_POS = 71
@@ -226,6 +228,42 @@ class StatusPacket:
     ppg_fifo_single_sample_counter: int
     ppg_fifo_multi_sample_counter: int
     mimu_state: Optional[int] = None  # v3: 0初始化、1启动成功、2重试、3后台恢复、4离线
+    ppg_channel: Optional[int] = None
+    work_mode: Optional[int] = None
+    ble_reset: Optional[bool] = None
+    fast_average: Optional[bool] = None
+    ppg_fault: Optional[int] = None
+    adc_state: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class HealthPacket:
+    uid: str
+    reset_flags: int
+    ppg_errors: int
+    ppg_recoveries: int
+    ppg_lost: int
+    ppg_empty_run: int
+    adc_timeouts: int
+    last_fault: int
+    last_reg: int
+    firmware: str
+    adc_spi_errors: int = 0
+    imu_spi_errors: int = 0
+
+
+def parse_health_packet(data: bytes) -> Optional[HealthPacket]:
+    if (len(data) != HEALTH_PACKET_LEN or data[:3] != bytes((0xAA, HEALTH_HEADER_BYTE_1, 4))
+            or data[-1] != RAW_FOOTER_BYTE):
+        return None
+    checksum = 0
+    for value in data[2:-2]:
+        checksum ^= value
+    if data[-2] != checksum:
+        return None
+    return HealthPacket(data[3:15].hex().upper(), *(_read_u32_be(data, i) for i in range(15, 39, 4)),
+                        data[39], data[40], f"{data[41]}.{data[42]}",
+                        _read_u32_be(data, 43), _read_u32_be(data, 47))
 
 
 def parse_raw_packet(data: bytes) -> Optional[RawDataPacket]:
@@ -304,12 +342,13 @@ def _read_u32_be(data: bytes, offset: int) -> int:
 
 def parse_status_packet(data: bytes) -> Optional[StatusPacket]:
     """
-    解析 STATUS v1/v2（69 字节）或 v3（73 字节）.
+    解析 STATUS v1/v2（69 字节）或 v3/v4（73 字节）.
 
     帧格式:
       0-1   0xAA 0xDD
       2     protocol_version
       3-66  16 个 uint32 BE 诊断计数器
+      v4: 67-70 MIMU、配置位、PPG 故障、ADC 状态各一字节
       v3: 67-70 MIMU 状态 uint32 BE，71 XOR(bytes[2..70])，72 0xCC
       v1/v2: 67 XOR(bytes[2..66])，68 0xCC（无 MIMU 状态）
     """
@@ -350,5 +389,11 @@ def parse_status_packet(data: bytes) -> Optional[StatusPacket]:
         ppg_fifo_nonempty_counter=fields[13],
         ppg_fifo_single_sample_counter=fields[14],
         ppg_fifo_multi_sample_counter=fields[15],
-        mimu_state=_read_u32_be(data, 67) if data[2] == 3 else None,
+        mimu_state=data[67] if data[2] == 4 else _read_u32_be(data, 67) if data[2] == 3 else None,
+        ppg_channel=data[68] & 3 if data[2] == 4 else None,
+        work_mode=(data[68] >> 2) & 3 if data[2] == 4 else None,
+        ble_reset=bool(data[68] & 16) if data[2] == 4 else None,
+        fast_average=bool(data[68] & 32) if data[2] == 4 else None,
+        ppg_fault=data[69] if data[2] == 4 else None,
+        adc_state=data[70] if data[2] == 4 else None,
     )

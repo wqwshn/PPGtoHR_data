@@ -18,10 +18,12 @@ from firmware_build import (ROOT, BUILD, FirmwareSettings, tool_environment,
 from dashboard import ui_font, COMBO_POPUP_QSS
 from board_check_panel import BoardCheckPanel
 from debug_logging import LogTools, append_log_text
+from theme import ThemePalette, firmware_panel_qss, get_theme
 
 
 class FirmwarePanel(QWidget):
     busy_changed = pyqtSignal(bool)
+    acquisition_flashed = pyqtSignal(bool)
 
     def __init__(self, prepare_hardware, parent=None):
         super().__init__(parent)
@@ -33,34 +35,18 @@ class FirmwarePanel(QWidget):
         self._log_file = None
         self._log_path = None
         self._phase = ""
+        self._theme: ThemePalette = get_theme("dark")
         self.setObjectName("firmwarePage")
-        self.setStyleSheet("""
-            QWidget#firmwarePage { background: #101923; color: #DAE5EF; }
-            QGroupBox { border: 1px solid #2A3D4E; border-radius: 10px;
-                margin-top: 12px; padding: 18px 16px 12px; font-weight: 600; }
-            QGroupBox::title { subcontrol-origin: margin; left: 16px; padding: 0 6px; color: #A9C6DC; }
-            QComboBox { background: #1B2A39; border: 1px solid #344B60;
-                border-radius: 6px; padding: 6px 10px; color: #E4EDF5; }
-            QComboBox:focus { border-color: #54B3CC; }
-            QPushButton { background: #1A2B3C; border: 1px solid #36516A;
-                border-radius: 6px; padding: 7px 13px; color: #DCE9F4; }
-            QPushButton:hover { background: #243E54; border-color: #64B5CC; }
-            QPushButton:disabled { color: #657B90; border-color: #263646; }
-            QToolButton { color: #8CBFD8; padding: 8px 2px; border: none; text-align: left; }
-            QCheckBox { color: #DCE9F4; spacing: 8px; }
-        """ + COMBO_POPUP_QSS)
         root = QVBoxLayout(self)
         root.setContentsMargins(22, 18, 22, 16)
         root.setSpacing(12)
         header = QHBoxLayout()
         heading = QVBoxLayout()
-        title = QLabel("固件配置与烧录")
-        title.setStyleSheet("font-size: 18pt; font-weight: 600; color: #E8F2FA;")
-        heading.addWidget(title)
-        intro = QLabel("选择用途，检查参数，再编译或烧录。STM32L452CEU6 · ST-Link")
-        intro.setStyleSheet("color: #9AB0C4;")
-        intro.setWordWrap(True)
-        heading.addWidget(intro)
+        self._title_label = QLabel("固件配置与烧录")
+        heading.addWidget(self._title_label)
+        self._intro_label = QLabel("选择用途，检查参数，再编译或烧录。STM32L452CEU6 · ST-Link")
+        self._intro_label.setWordWrap(True)
+        heading.addWidget(self._intro_label)
         header.addLayout(heading, 1)
         self.manual_button = QPushButton("使用手册")
         self.manual_button.clicked.connect(lambda: QDesktopServices.openUrl(
@@ -85,14 +71,17 @@ class FirmwarePanel(QWidget):
         form.setSpacing(12)
         form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        self.purpose = self._combo([("日常采集 · 稳定运行", 0), ("新板验收 · 通信检查与首次配置", 1)])
+        self.purpose = self._combo([("日常采集 · 稳定运行", 0), ("新板验收 · 通信检查与首次配置", 1),
+                                    ("运动心率专项 · 仅绿光（蓝牙无线）", 2),
+                                    ("运动心率专项 · 仅绿光（仅有线 · 蓝牙常复位）", 3)])
         self.channel = self._combo([("不使用 PPG · 双 IIC 关闭 / PPG 填 0", 0),
                                    ("PPG 1 · IIC1", 1), ("PPG 2 · IIC2", 2)])
         self.ble = self._combo([("保留模块现有配置（推荐）", 0),
                                ("首次配置 · 每次上电恢复出厂并写项目参数", 1),
                                ("不使用蓝牙 · 仅有线采集（保持模块复位）", 2)])
         self.mode = self._combo([("绿光 + 红光 + 红外 · 三路采集", 0),
-                                ("红光 + 红外 · 血氧光模式", 1)])
+                                ("红光 + 红外 · 血氧光模式", 1),
+                                ("仅绿光 · 高质量运动心率（800 sps/4×, 18-bit）", 2)])
         self.hotfilm = self._combo([("原采集方式 · 每路 Ut 单次转换（默认）", 0),
                                    ("高速 10 点平均 · Ut 4000 SPS → 100 Hz", 1)])
         self.hotfilm.setToolTip("STM32对每路Ut的10个新ADC结果平均；不足时按实际点数平均，零点保持最近有效值并报警。\n"
@@ -195,9 +184,15 @@ class FirmwarePanel(QWidget):
         except (ValueError, TypeError, OSError) as exc:
             settings = FirmwareSettings()
             self.status.setText(f"配置文件无效，已显示默认值（原文件未覆盖）：{exc}")
+        purpose_value = (
+            1 if settings.board_check else
+            3 if settings.sport_hr == 2 else
+            2 if settings.sport_hr == 1 else
+            0
+        )
         selections = ((self.channel, settings.channel), (self.ble, settings.ble_init),
                       (self.mode, settings.work_mode), (self.speed, settings.swd_speed),
-                      (self.rf, settings.ble_rf_disabled), (self.purpose, settings.board_check),
+                      (self.rf, settings.ble_rf_disabled), (self.purpose, purpose_value),
                       (self.mimu, settings.mimu_recovery), (self.hotfilm, settings.hotfilm_average))
         for combo, value in selections:
             combo.setCurrentIndex(combo.findData(value))
@@ -224,6 +219,31 @@ class FirmwarePanel(QWidget):
         self.process.readyReadStandardOutput.connect(self._read_output)
         self.process.finished.connect(self._finished)
         self.process.errorOccurred.connect(self._error)
+        self.set_theme("dark")
+
+    def set_theme(self, theme_name: str) -> None:
+        self._theme = get_theme(theme_name)
+        th = self._theme
+        self.setStyleSheet(firmware_panel_qss(th))
+        self._title_label.setStyleSheet(f"font-size: 18pt; font-weight: 600; color: {th.text_strong};")
+        self._intro_label.setStyleSheet(f"color: {th.text_dim};")
+        self.output_note.setStyleSheet(f"color: {th.text_dim};")
+        self.note.setStyleSheet(f"color: {th.text_dim}; padding: 3px 4px;")
+        self.summary.setStyleSheet(
+            f"color: {th.fw_summary_text}; padding: 12px; background: {th.fw_summary_bg}; "
+            f"border-left: 3px solid {th.fw_summary_border}; border-radius: 6px;"
+        )
+        self.artifact_note.setStyleSheet(f"color: {th.text_dim}; padding-left: 4px;")
+        self.flash_button.setStyleSheet(
+            f"QPushButton {{ background: {th.fw_flash_bg}; color: #FFFFFF; border: 1px solid {th.fw_flash_border}; "
+            f"font-weight: 600; }} QPushButton:hover {{ background: {th.fw_flash_hover}; }}"
+        )
+        self.status.setStyleSheet(f"color: {th.text_dim}; padding: 3px;")
+        self.log.setStyleSheet(
+            f"background: {th.log_bg}; border: 1px solid {th.log_border}; border-radius: 6px; "
+            f"padding: 8px; color: {th.log_text};"
+        )
+        self.check_panel.set_theme(th.name)
 
     def _toggle_advanced(self, expanded):
         self.advanced_box.setVisible(expanded)
@@ -252,7 +272,7 @@ class FirmwarePanel(QWidget):
         self.status.setText("双路窗口已打开 · 各自选择不同 COM 口并录制；保存到 recordings/wired 与 wireless")
 
     def _on_ble_changed(self):
-        if not self.purpose.currentData():
+        if self.purpose.currentData() == 0:
             if self.ble.currentData() == 2 and self.rf.currentData() != 1:
                 self.rf.setCurrentIndex(self.rf.findData(1))
             elif self.ble.currentData() != 2 and self.rf.currentData() == 1:
@@ -260,7 +280,7 @@ class FirmwarePanel(QWidget):
         self._update_summary()
 
     def _on_rf_changed(self):
-        if not self.purpose.currentData():
+        if self.purpose.currentData() == 0:
             if self.rf.currentData() == 1:
                 target = 2
             elif self.rf.currentData() != 0 or self.ble.currentData() == 2:
@@ -272,26 +292,60 @@ class FirmwarePanel(QWidget):
         self._update_summary()
 
     def _on_purpose_changed(self):
-        checking = bool(self.purpose.currentData())
+        purpose = self.purpose.currentData()
+        checking = purpose == 1
+        sport_hr = purpose in (2, 3)
+        self.ble.model().item(self.ble.findData(1)).setEnabled(not sport_hr)
         self.ble.model().item(self.ble.findData(2)).setEnabled(not checking)
         if checking and self.ble.currentData() == 2:
             self.ble.setCurrentIndex(self.ble.findData(0))
-        elif not checking and self.rf.currentData() == 1 and self.ble.currentData() != 2:
+        elif purpose == 0 and self.rf.currentData() == 1 and self.ble.currentData() != 2:
             self.ble.setCurrentIndex(self.ble.findData(2))
         self._update_summary()
 
+    def select_sport_hr_preset(self):
+        """一键切换至「运动心率专项 · 仅绿光（蓝牙无线）」用途预设。"""
+        idx = self.purpose.findData(2)
+        if idx >= 0 and self.purpose.currentIndex() != idx:
+            self.purpose.setCurrentIndex(idx)
+
+    def select_sport_hr_wired_preset(self):
+        """一键切换至「运动心率专项 · 仅绿光（仅有线 · 蓝牙常复位）」用途预设。"""
+        idx = self.purpose.findData(3)
+        if idx >= 0 and self.purpose.currentIndex() != idx:
+            self.purpose.setCurrentIndex(idx)
+
     def settings(self):
-        if self.purpose.currentData():
+        purpose = self.purpose.currentData()
+        if purpose == 1:
             return FirmwareSettings(channel=self.channel.currentData(), ble_init=self.ble.currentData(),
                                     swd_speed=self.speed.currentData(), board_check=1, mimu_recovery=0)
+        if purpose in (2, 3):
+            wired = purpose == 3
+            return FirmwareSettings(
+                channel=2,
+                ble_init=0,
+                work_mode=2,
+                swd_speed=self.speed.currentData(),
+                ble_rf_disabled=1 if wired else 0,
+                board_check=0,
+                mimu_recovery=1,
+                acquisition_debug=0,
+                hotfilm_average=0,
+                sport_hr=2 if wired else 1,
+            )
         ble_init = 0 if self.ble.currentData() == 2 else self.ble.currentData()
         return FirmwareSettings(self.channel.currentData(), ble_init,
                                 self.mode.currentData(), self.speed.currentData(), self.rf.currentData(),
                                 mimu_recovery=self.mimu.currentData(), acquisition_debug=int(self.debug.isChecked()),
-                                hotfilm_average=self.hotfilm.currentData())
+                                hotfilm_average=self.hotfilm.currentData(), sport_hr=0)
 
     def _update_summary(self):
-        checking = bool(self.purpose.currentData())
+        purpose = self.purpose.currentData()
+        checking = purpose == 1
+        sport_hr_ble = purpose == 2
+        sport_hr_wired = purpose == 3
+        sport_hr = sport_hr_ble or sport_hr_wired
         if checking and self.channel.currentData() == 1:
             self.channel.setCurrentIndex(self.channel.findData(2))
             return
@@ -301,6 +355,12 @@ class FirmwarePanel(QWidget):
             "USB-TTL RX → PA2、GND 共地；TX 与蓝牙 TX 硬件并接 PA3，电脑端勿发送。\n"
             "MAG 固定跳过，未接小板可跳过 PPG。蓝牙连接与数据需用 HJ-380 人工确认。"
             if checking else
+            "运动心率专项（仅有线 / 蓝牙常复位）：固定 PPG 2 (IIC2) 仅绿光最高信噪比模式（18-bit 411 µs · 800 sps / 4×硬件平均 = 200 sps FIFO · LED3/4=0xFF 满驱），红光/红外彻底关闭。\n"
+            "从 GPIO 初始化起将 PB13 持续拉高保持蓝牙模块硬件复位，杜绝蓝牙射频与串口干扰；烧录后在采集页选择“有线接收”并连接 USB-TTL 串口。构建产物独立保存在 build/desktop/sport-hr-wired/。"
+            if sport_hr_wired else
+            "运动心率专项（蓝牙无线）：固定 PPG 2 (IIC2) 仅绿光最高信噪比模式（18-bit 411 µs · 800 sps / 4×硬件平均 = 200 sps FIFO · LED3/4=0xFF 满驱），红光/红外彻底关闭。\n"
+            "蓝牙保留模块现有配置、热膜默认原采集方式、MIMU 稳健启动，Raw 35 字节帧与 20 列 CSV 保持兼容；构建产物独立保存在 build/desktop/sport-hr/。"
+            if sport_hr_ble else
             "仅有线采集：蓝牙模块保持复位；烧录后在采集页选择“有线接收”。\n"
             "ST-Link：SWDIO → PA13，SWCLK → PA14，GND 共地；建议连接 NRST，主板独立供电。"
             if self.rf.currentData() == 1 else
@@ -310,24 +370,32 @@ class FirmwarePanel(QWidget):
             self.purpose.setCurrentIndex(self.purpose.findData(1))
             return
         self.check_panel.setVisible(checking)
-        self.channel.setEnabled(True)
-        self.mode.setEnabled(not checking and self.channel.currentData() != 0)
+        self.channel.setVisible(not sport_hr)
+        self.channel.setEnabled(not sport_hr)
+        self._form.labelForField(self.channel).setVisible(not sport_hr)
+        self.ble.setVisible(not sport_hr)
+        self.ble.setEnabled(checking or (purpose == 0 and self.rf.currentData() in (0, 1)))
+        self._form.labelForField(self.ble).setVisible(not sport_hr)
+        self.mode.setEnabled(purpose == 0 and self.channel.currentData() != 0)
         for widget in (self.rf, self.mimu, self.debug):
-            widget.setVisible(not checking)
-            widget.setEnabled(not checking)
-            self._advanced_form.labelForField(widget).setVisible(not checking)
-        self.mode.setVisible(not checking)
-        self._form.labelForField(self.mode).setVisible(not checking)
-        self.hotfilm.setVisible(not checking)
-        self.hotfilm.setEnabled(not checking)
-        self._form.labelForField(self.hotfilm).setVisible(not checking)
+            widget.setVisible(purpose == 0)
+            widget.setEnabled(purpose == 0)
+            self._advanced_form.labelForField(widget).setVisible(purpose == 0)
+        self.mode.setVisible(purpose == 0)
+        self._form.labelForField(self.mode).setVisible(purpose == 0)
+        self.hotfilm.setVisible(purpose == 0)
+        self.hotfilm.setEnabled(purpose == 0)
+        self._form.labelForField(self.hotfilm).setVisible(purpose == 0)
         self.dual_button.setVisible(not checking)
-        self.ble.setEnabled(checking or self.rf.currentData() in (0, 1))
-        if not checking and self.rf.currentData() not in (0, 1) and self.ble.currentData() != 0:
+        if purpose == 0 and self.rf.currentData() not in (0, 1) and self.ble.currentData() != 0:
             self.ble.setCurrentIndex(self.ble.findData(0))
-        self.output_note.setText("通信检查结果 · USB-TTL 115200 / 8N1 · MAG 跳过" if checking else
-                                 "Raw 100 Hz · 仅有线 USB-TTL 接收 · 蓝牙保持复位" if self.rf.currentData() == 1 else
-                                 "Raw 100 Hz · 持续状态上报 · 自动保存接收日志")
+        self.output_note.setText(
+            "通信检查结果 · USB-TTL 115200 / 8N1 · MAG 跳过" if checking else
+            "PPG 2 (IIC2) · 仅绿光 800 sps/4× 18-bit · Raw 100 Hz（Red/IR=0） · 仅有线 USB-TTL（PB13 保持蓝牙复位） · 独立 sport-hr-wired 产物" if sport_hr_wired else
+            "PPG 2 (IIC2) · 仅绿光 800 sps/4× 18-bit · Raw 100 Hz（Red/IR=0） · 蓝牙无线 · 独立 sport-hr 产物" if sport_hr_ble else
+            "Raw 100 Hz · 仅有线 USB-TTL 接收 · 蓝牙保持复位" if self.rf.currentData() == 1 else
+            "Raw 100 Hz · 持续状态上报 · 自动保存接收日志"
+        )
         chosen = self.settings()
         self.summary.setText(chosen.summary())
         self.artifact_note.setText(f"构建产物：{chosen.build_dir.relative_to(ROOT).as_posix()}/L452CEU6.elf / .hex / .bin")
@@ -340,13 +408,15 @@ class FirmwarePanel(QWidget):
             self.status.setText(f"保存失败：{exc}")
 
     def _preferences(self):
-        # 验收构建覆盖运行参数，但保存时保留用户隐藏的高级选择。
+        # 验收与专项构建覆盖运行参数，但保存时保留用户隐藏的高级选择。
+        purpose = self.purpose.currentData()
         ble_init = 0 if self.ble.currentData() == 2 else self.ble.currentData()
-        return FirmwareSettings(channel=self.channel.currentData(), ble_init=ble_init,
+        sport_hr_pref = 2 if purpose == 3 else 1 if purpose == 2 else 0
+        return FirmwareSettings(channel=2 if purpose in (2, 3) else self.channel.currentData(), ble_init=ble_init,
                                 work_mode=self.mode.currentData(), swd_speed=self.speed.currentData(),
-                                ble_rf_disabled=self.rf.currentData(), board_check=self.purpose.currentData(),
+                                ble_rf_disabled=self.rf.currentData(), board_check=int(purpose == 1),
                                 mimu_recovery=self.mimu.currentData(), acquisition_debug=int(self.debug.isChecked()),
-                                hotfilm_average=self.hotfilm.currentData())
+                                hotfilm_average=self.hotfilm.currentData(), sport_hr=sport_hr_pref)
 
     def _prepare(self):
         env = tool_environment()
@@ -458,6 +528,8 @@ class FirmwarePanel(QWidget):
                        "ST-Link 与目标芯片连接正常" if self._phase == "检查 ST-Link" else
                        f"编译成功 · {self._settings.build_dir.relative_to(ROOT).as_posix()}/L452CEU6.elf（尚未烧录）")
             self._complete(message)
+            if self._flash and not self._settings.board_check:
+                self.acquisition_flashed.emit(self._settings.ble_rf_disabled == 1)
             if self._flash and self._settings.board_check:
                 self.check_panel.start_listening()
 

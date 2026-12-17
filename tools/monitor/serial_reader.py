@@ -5,6 +5,7 @@ PPG Monitor - 串口读取线程
 支持双协议:
   - 31 字节心率结果包 (0xAA 0xCC) -> hr_packet_received
   - 35 字节多光谱原始传感器包 (0xAA 0xBB) -> raw_packet_received
+  - 53 字节 HEALTH (0xAA 0xDE) -> health_packet_received
   - 69/73 字节 Raw 链路诊断状态包 (0xAA 0xDD) -> status_packet_received
 
 HJ-380 BLE 适配:
@@ -30,6 +31,7 @@ from protocol import (
     parse_hr_packet, HRPacket,
     parse_raw_packet, RawDataPacket,
     parse_status_packet, StatusPacket,
+    HEALTH_HEADER_BYTE_1, HEALTH_PACKET_LEN, HealthPacket, parse_health_packet,
     BLE_CUSTOM_MAC,
     HJ380_PREFIX_FROM, HJ380_MAX_PREFIX_LEN,
     HJ380_CMD_CON_MAC_FMT, HJ380_RSP_CON_MAC_OK,
@@ -59,6 +61,7 @@ class SerialReader(QThread):
     raw_packet_received = pyqtSignal(RawDataPacket)
     # 信号: Raw 链路诊断状态包 (1Hz)
     status_packet_received = pyqtSignal(StatusPacket)
+    health_packet_received = pyqtSignal(HealthPacket)
     rf_event_received = pyqtSignal(RFEvent)
     # 信号: PC 端 Raw 候选帧解析统计 (总候选帧, 无效候选帧)
     raw_parse_stats_received = pyqtSignal(int, int)
@@ -270,7 +273,7 @@ class SerialReader(QThread):
         time.sleep(0.3)
 
         # HJ-380 连接握手: 先断开已有连接, 再绑定目标 MAC
-        if self._bind_mac:
+        if self._bind_mac and not self.isInterruptionRequested():
             if not self._do_hj380_handshake():
                 self.error_occurred.emit("HJ-380: 配置指令发送失败")
             self._handshake_deadline = time.time() + HJ380_HANDSHAKE_TIMEOUT_S
@@ -291,7 +294,7 @@ class SerialReader(QThread):
         at_buf = bytearray()
 
         try:
-            while self._running:
+            while self._running and not self.isInterruptionRequested():
                 # 小块低延迟读取, 避免4096字节约124个原始包批量进入UI线程.
                 raw = read_serial_chunk(self._serial)
                 if not raw:
@@ -368,6 +371,10 @@ class SerialReader(QThread):
                             buf.append(byte)
                             expected_len = STATUS_PACKET_LEN  # 收到版本字节后确定长度
                             state = 2
+                        elif byte == HEALTH_HEADER_BYTE_1:
+                            buf.append(byte)
+                            expected_len = HEALTH_PACKET_LEN
+                            state = 2
                         elif byte == RF_HEADER:
                             buf.append(byte)
                             expected_len = RF_PACKET_LEN
@@ -391,7 +398,14 @@ class SerialReader(QThread):
                                 continue
                         if len(buf) == expected_len:
                             # 收集满一帧, 按类型解析
-                            if buf[1] == POWER_DIAG_HEADER:
+                            if buf[1] == HEALTH_HEADER_BYTE_1:
+                                info = parse_health_packet(bytes(buf))
+                                if info is not None:
+                                    self._log_event("HEALTH", json.dumps(asdict(info)))
+                                    self.health_packet_received.emit(info)
+                                else:
+                                    self._log_event("HEALTH_INVALID", "checksum/version")
+                            elif buf[1] == POWER_DIAG_HEADER:
                                 event = parse_power_diagnostic(bytes(buf))
                                 if event is not None:
                                     self.rf_event_received.emit(event)
@@ -449,6 +463,8 @@ class SerialReader(QThread):
 
     def stop(self):
         """安全停止线程"""
+        # An immediate disconnect may precede run() setting _running after open.
+        self.requestInterruption()
         self._running = False
         self.wait(2000)
         if self._serial and self._serial.is_open:

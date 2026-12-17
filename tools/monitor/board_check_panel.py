@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import serial
 import serial.tools.list_ports
 from debug_logging import DebugSessionLog, LogTools, append_log_text
+from theme import ThemePalette, get_theme
 from PyQt5.QtCore import QThread, pyqtSignal, pyqtSlot
 from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (QGroupBox, QVBoxLayout, QHBoxLayout, QComboBox,
@@ -125,6 +126,8 @@ class BoardCheckPanel(QGroupBox):
         self._reader = None
         self._error = ""
         self._results = {}
+        self._theme: ThemePalette = get_theme("dark")
+        self._row_states: dict[int, str] = {}
         root = QVBoxLayout(self)
         row = QHBoxLayout()
         self.port = QComboBox()
@@ -168,6 +171,29 @@ class BoardCheckPanel(QGroupBox):
         self.connect_button.clicked.connect(self.start_listening)
         self.disconnect_button.clicked.connect(self.stop_listening)
         self.refresh_ports()
+        self.set_theme("dark")
+
+    def set_theme(self, theme_name: str) -> None:
+        self._theme = get_theme(theme_name)
+        th = self._theme
+        self.log.setStyleSheet(
+            f"background: {th.log_bg}; color: {th.log_text}; "
+            f"border: 1px solid {th.log_border}; border-radius: 6px; padding: 6px;"
+        )
+        for row, kind in self._row_states.items():
+            item = self.table.item(row, 1)
+            if item is not None:
+                item.setForeground(QColor(self._status_color(kind)))
+
+    def _status_color(self, status_key: str) -> str:
+        th = self._theme
+        if status_key in ("STEP", "MANUAL"):
+            return th.check_warn
+        if status_key == "PASS":
+            return th.check_pass
+        if status_key == "SKIP":
+            return th.check_skip
+        return th.check_fail
 
     @property
     def listening(self):
@@ -186,6 +212,7 @@ class BoardCheckPanel(QGroupBox):
 
     def _reset_results(self):
         self._results.clear()
+        self._row_states.clear()
         for row in range(len(CHECK_ITEMS)):
             self.table.setItem(row, 1, QTableWidgetItem("待检查"))
             self.table.setItem(row, 2, QTableWidgetItem(""))
@@ -296,10 +323,10 @@ class BoardCheckPanel(QGroupBox):
         if message.kind in ("step", "result"):
             row = CHECK_ITEMS.index(message.item)
             status = "检查中" if message.kind == "step" else {"PASS": "通过", "FAIL": "失败", "SKIP": "跳过", "MANUAL": "待人工确认"}[message.status]
+            state_key = "STEP" if message.kind == "step" else message.status
+            self._row_states[row] = state_key
             self.table.setItem(row, 1, QTableWidgetItem(status))
-            self.table.item(row, 1).setForeground(QColor(
-                "#FBBF24" if message.kind == "step" or message.status == "MANUAL" else "#34D399" if message.status == "PASS" else
-                "#9BAFC3" if message.status == "SKIP" else "#F87171"))
+            self.table.item(row, 1).setForeground(QColor(self._status_color(state_key)))
             self.table.setItem(row, 2, QTableWidgetItem(message.detail))
             self.table.item(row, 2).setToolTip(message.detail)
             if message.kind == "result":

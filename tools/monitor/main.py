@@ -43,9 +43,16 @@ class AppController:
             self._win.show_error(f"无法创建接收日志，尚未打开串口：{exc}")
             return
         self._win.set_capture_log(session.path)
+        health = self._win.health
+        health.start(session.path, port)
         self._win._raw_panel._rf_last = None
         self._reader = SerialReader(port, baudrate=115200, bind_mac=self._win._bind_mac, session_log=session)
         self._reader.log_received.connect(self._win.append_capture_log)
+        self._reader.raw_packet_received.connect(health.raw)
+        self._reader.raw_parse_stats_received.connect(health.parser)
+        self._reader.health_packet_received.connect(health.info)
+        self._reader.status_packet_received.connect(health.status)
+        self._reader.calib_status_received.connect(health.device_text)
         # 双协议信号连接
         self._reader.raw_packet_received.connect(self._win._raw_panel.handle_raw_data)
         self._reader.raw_parse_stats_received.connect(
@@ -88,6 +95,8 @@ def main():
         help="Run with raw sensor simulated data (100Hz)",
     )
     parser.add_argument("--firmware", action="store_true", help="Open firmware configuration page")
+    parser.add_argument("--sport-hr", action="store_true", help="Open Sport-HR dedicated collection mode")
+    parser.add_argument("--theme", choices=("dark", "light"), default="dark", help="Initial UI theme")
     parser.add_argument("--capture-link", choices=("wired", "wireless"),
                         help="Label a capture window and use a separate recording directory")
     args = parser.parse_args()
@@ -100,7 +109,7 @@ def main():
 
     from workbench import Workbench
     win = Workbench(simulate=args.simulate or args.raw_simulate, firmware=args.firmware,
-                    capture_link=args.capture_link)
+                    capture_link=args.capture_link, sport_hr=args.sport_hr, theme=args.theme)
     win.show()
 
     sys.exit(app.exec_())

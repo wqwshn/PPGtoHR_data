@@ -97,3 +97,49 @@ def test_capture_link_fits_next_to_the_port_at_minimum_window_size(monkeypatch, 
     finally:
         window.close()
         app.setStyle(previous_style)
+
+
+@pytest.mark.parametrize("style", ["Windows", "Fusion"])
+@pytest.mark.parametrize("location", ["acquisition-link", "sport-hr-scenario", "check-port"])
+def test_application_dropdowns_match_light_theme(monkeypatch, style, location):
+    monkeypatch.setattr(FirmwareSettings, "load", classmethod(lambda cls: cls()))
+    monkeypatch.setattr("serial.tools.list_ports.comports", lambda: [
+        SimpleNamespace(device="COM_TEST1", description="Test port 1", hwid="USB VID:PID=1234:5678"),
+        SimpleNamespace(device="COM_TEST2", description="Test port 2", hwid="USB VID:PID=1234:5678")])
+    app = QApplication.instance() or QApplication([])
+    previous_style = app.style().objectName()
+    app.setStyle(style)
+    window = Workbench(sport_hr=(location == "sport-hr-scenario"), theme="light")
+    try:
+        window.show()
+        if location == "acquisition-link":
+            combo = window.monitor._combo_link
+        elif location == "sport-hr-scenario":
+            combo = window.monitor._sport_hr_sidebar._combo_scenario
+        else:
+            window.tabs.setCurrentIndex(1)
+            window.firmware.purpose.setCurrentIndex(1)
+            combo = window.firmware.check_panel.port
+        app.processEvents()
+        combo.showPopup()
+        app.processEvents()
+        view = combo.view()
+        row = 1 if combo.currentIndex() == 0 else 0
+        index = combo.model().index(row, 0)
+        rect = view.visualRect(index)
+        point = view.viewport().mapTo(view.window(),
+            QPoint(view.viewport().width() - 12, rect.center().y()))
+        background = view.window().grab().toImage().pixelColor(point)
+        assert background.alpha() == 255
+        assert background.name() == "#ffffff"
+        assert view.palette().color(QPalette.Text).name() == "#0f172a"
+        assert rect.height() >= 34
+        view.setCurrentIndex(index)
+        app.processEvents()
+        selected = view.window().grab().toImage().pixelColor(point)
+        assert selected.name() == "#0284c7"
+        assert view.palette().color(QPalette.HighlightedText).name() == "#ffffff"
+        combo.hidePopup()
+    finally:
+        window.close()
+        app.setStyle(previous_style)

@@ -112,6 +112,21 @@ def test_signal_trial_suggestion_has_no_subject_and_ignores_companion_files(tmp_
     assert suggest_next_trial(metadata) == 4
 
 
+def test_pattern_recognition_running_is_separate_from_motion_running(tmp_path):
+    motion_paths = build_recording_paths(_metadata(tmp_path))
+    motion_paths.directory.mkdir()
+    (motion_paths.directory / "run3_LYX_0710.csv").touch()
+
+    metadata = _metadata(tmp_path, scenario_token="RUN")
+    paths = build_recording_paths(metadata)
+
+    assert paths.directory == tmp_path / "pattern_recognition" / "0710-LYX"
+    assert paths.raw_path.name == "RUN1_LYX_0710.csv"
+    assert suggest_next_trial(metadata) == 1
+    with pytest.raises(ValueError, match="受试者"):
+        build_recording_paths(_metadata(tmp_path, scenario_token="RUN", subject=""))
+
+
 @pytest.mark.parametrize("path_name", ["raw_path", "status_path", "marker_path"])
 def test_existing_companion_file_blocks_recording_start(tmp_path, path_name):
     paths = build_recording_paths(_metadata(tmp_path))

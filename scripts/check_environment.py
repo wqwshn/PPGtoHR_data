@@ -15,7 +15,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "monitor"))
 RUNTIME_MODULES = (("PyQt5.QtCore", "PyQt5"), ("pyqtgraph", "pyqtgraph"),
-                   ("serial", "pyserial"), ("numpy", "numpy"))
+                   ("serial", "pyserial"), ("numpy", "numpy"), ("scipy.signal", "scipy"),
+                   ("bleak", "bleak"))
 
 
 def collect_report(*, firmware: bool = False) -> dict:

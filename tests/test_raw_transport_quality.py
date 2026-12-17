@@ -1,4 +1,5 @@
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -13,6 +14,18 @@ from raw_quality import RawQualityStats
 
 MAIN_H = (ROOT / "Core" / "Inc" / "main.h").read_text(encoding="utf-8")
 MAIN_C = (ROOT / "Core" / "Src" / "main.c").read_text(encoding="utf-8")
+
+
+def test_documented_raw_and_status_lengths_match_the_parser():
+    doc = ROOT / "docs" / "protocol" / "raw_data_quality_detection.md"
+    assert f"| HEALTH v4 | {protocol.HEALTH_PACKET_LEN} |" in doc.read_text(encoding="utf-8")
+    rows = re.findall(
+        r"^\| (Raw|STATUS v\d+) \| (\d+) \|", doc.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    assert [(name, int(length)) for name, length in rows] == [
+        ("Raw", protocol.RAW_PACKET_LEN),
+        *((f"STATUS v{version}", length) for version, length in protocol.STATUS_PACKET_LENGTHS.items()),
+    ]
 
 
 def _pack_ppg_q4(value: float) -> bytes:
@@ -71,6 +84,9 @@ def make_status_packet(**values: int) -> bytes:
         values.get("ppg_fifo_single_sample_counter", 10),
         values.get("ppg_fifo_multi_sample_counter", 80),
     ]
+    if version == 4:
+        data[67:71] = bytes((values.get("mimu_state", 1), values.get("flags", 10),
+                             values.get("ppg_fault", 0), values.get("adc_state", 1)))
     if version == 3:
         fields.append(values.get("mimu_state", 1))
     pos = 3
@@ -156,7 +172,7 @@ def test_raw_quality_stats_rejects_small_backward_sequence_as_out_of_order():
 
 def test_status_packet_parses_diagnostic_counters():
     assert protocol.STATUS_HEADER_BYTE_1 == 0xDD
-    assert protocol.RAW_DIAG_PROTOCOL_VERSION == 3
+    assert protocol.RAW_DIAG_PROTOCOL_VERSION == 4
     assert protocol.STATUS_PACKET_LEN == 73
     assert protocol.STATUS_XOR_POS == 71
 
@@ -296,7 +312,7 @@ def test_firmware_raw_packet_declares_sequence_extended_layout():
 def test_firmware_declares_phase_a_status_diagnostics():
     assert "#define STATUS_HEADER_BYTE_1 0xDD" in MAIN_H
     assert "#define STATUS_PACKET_LEN 73" in MAIN_H
-    assert "#define RAW_DIAG_PROTOCOL_VERSION 3" in MAIN_H
+    assert "#define RAW_DIAG_PROTOCOL_VERSION 4" in MAIN_H
     assert "BuildStatusFrame" in MAIN_C
     assert "HAL_UART_TxCpltCallback" in MAIN_C
     assert "raw_diag_tx_busy_counter++" in MAIN_C

@@ -33,28 +33,41 @@ from PyQt5.QtWidgets import (
 import pyqtgraph as pg
 
 from protocol import HRPacket
+from health_bar import HealthBar
 from port_selector import SerialPortComboBox
+from polar_h10 import PolarDeviceInfo, PolarManager, PolarSyncRecorder
 from recording_naming import (
-    MOTION_SCENARIOS, SIGNAL_SCENARIOS,
-    is_signal_scenario,
+    MOTION_SCENARIOS, SIGNAL_SCENARIOS, PATTERN_RECOGNITION_SCENARIOS,
+    is_signal_scenario, is_pattern_recognition_scenario,
     RecordingMetadata,
     build_recording_paths,
     ensure_recording_available,
     suggest_next_trial,
 )
+from theme import (
+    DARK_THEME,
+    ThemePalette,
+    app_qss,
+    combo_popup_qss,
+    get_theme,
+    toolbar_qss,
+)
 
 
-# ── 配色常量 (供 raw_data_panel 复用) ─────────────────────
-COLOR_BG = "#0F1923"
-COLOR_CARD = "#1A2332"
-COLOR_CARD_BORDER = "#2A3A4E"
+# ── 配色常量 (供 raw_data_panel / workbench 复用) ─────────
+COLOR_BG = "#0B121B"
+COLOR_SURFACE = "#121C29"
+COLOR_CARD = "#162231"
+COLOR_PLOT_BG = "#111B27"
+COLOR_CARD_BORDER = "#25374C"
 COLOR_PRIMARY = "#0891B2"
-COLOR_TEXT = "#E2E8F0"
-COLOR_TEXT_DIM = "#8899AA"
+COLOR_TEXT = "#E6EEF7"
+COLOR_TEXT_DIM = "#8FA3B8"
 COLOR_GREEN = "#22C55E"
-COLOR_ORANGE = "#F97316"
+COLOR_ORANGE = "#F59E0B"
 COLOR_RED = "#EF4444"
 COLOR_BLUE = "#3B82F6"
+COLOR_POLAR = "#FB7185"
 
 # 心率颜色阈值
 HR_COLOR_LOW = COLOR_BLUE        # < 60 BPM
@@ -83,6 +96,7 @@ TRANSLATIONS = {
         "recording_type": "实验类型",
         "recording_motion": "运动场景采集实验",
         "recording_signal": "信号性能实验",
+        "recording_pattern_recognition": "模式识别实验",
         "recording_scenario": "实验场景",
         "recording_trial": "实验编号",
         "recording_subject": "受试者缩写",
@@ -143,6 +157,31 @@ TRANSLATIONS = {
         "bridge_mid": "桥中电压",
         "acceleration": "加速度",
         "temperature": "温度",
+        # Polar H10 真值同步
+        "polar_sync": "同步真值",
+        "polar_sync_tip": "开启后点击录制前需 Polar H10 已连接且 HR 与 130Hz ECG 均已出数，并同步保存 _polar_hr.csv 与 _polar_ecg.csv",
+        "polar_scan": "扫描",
+        "polar_scanning": "扫描中",
+        "polar_connect": "连接",
+        "polar_disconnect": "断开",
+        "polar_no_device": "未发现 Polar H10",
+        "polar_disconnected": "未连接",
+        "polar_sync_armed": "已开启同步 · 请连接 Polar H10",
+        "polar_connecting": "正在连接 Polar H10...",
+        "polar_waiting_streams": "已连接 · 等待 HR + ECG...",
+        "polar_ready": "已就绪 · HR + 130Hz ECG",
+        "polar_sim_ready": "模拟就绪 · HR + 130Hz ECG",
+        "polar_reconnecting": "连接断开 · 自动重连中...",
+        "polar_disconnect_recording": "断连告警 · 主采集继续 · 重连中",
+        "polar_contact_ok": "佩戴正常",
+        "polar_contact_poor": "接触不良",
+        "polar_not_ready_title": "Polar H10 未就绪",
+        "polar_not_ready_msg": "已开启「同步真值」，请先连接 Polar H10 并等待 HR 与 130Hz ECG 数据流就绪后再开始录制。",
+        "polar_contact_warn_title": "Polar 胸带接触提醒",
+        "polar_contact_warn_msg": "当前检测到 Polar H10 佩戴接触不良 (Contact=0)，建议湿润电极带并调整松紧。\n是否仍要立即开始同步录制？",
+        "polar_scan_empty_hint": "未发现 Polar H10：请确认已佩戴胸带并断开手机端 Polar Beat / Flow 连接",
+        "polar_preview_label": "真值伴生文件",
+        "polar_signal_note": "提示：信号性能实验通常无需 Polar 真值，如需仅录传感器可在主界面取消勾选「同步真值」。",
     },
     "en": {
         "window_title": "PPG Monitor",
@@ -161,6 +200,7 @@ TRANSLATIONS = {
         "recording_type": "Experiment type",
         "recording_motion": "Motion collection",
         "recording_signal": "Signal performance",
+        "recording_pattern_recognition": "Pattern recognition experiment",
         "recording_scenario": "Scenario",
         "recording_trial": "Trial",
         "recording_subject": "Subject initials",
@@ -221,104 +261,37 @@ TRANSLATIONS = {
         "bridge_mid": "Bridge Mid",
         "acceleration": "Acceleration",
         "temperature": "Temperature",
+        # Polar H10 ground-truth sync
+        "polar_sync": "Sync Polar",
+        "polar_sync_tip": "Require Polar H10 (HR + 130 Hz ECG) before recording and save aligned _polar_hr.csv & _polar_ecg.csv",
+        "polar_scan": "Scan",
+        "polar_scanning": "Scanning",
+        "polar_connect": "Connect",
+        "polar_disconnect": "Disconnect",
+        "polar_no_device": "No Polar H10",
+        "polar_disconnected": "Disconnected",
+        "polar_sync_armed": "Sync armed · connect Polar H10",
+        "polar_connecting": "Connecting Polar H10...",
+        "polar_waiting_streams": "Connected · waiting HR + ECG...",
+        "polar_ready": "Ready · HR + 130Hz ECG",
+        "polar_sim_ready": "Simulated · HR + 130Hz ECG",
+        "polar_reconnecting": "Link lost · reconnecting...",
+        "polar_disconnect_recording": "Drop alert · sensor recording continues",
+        "polar_contact_ok": "Contact OK",
+        "polar_contact_poor": "Poor contact",
+        "polar_not_ready_title": "Polar H10 Not Ready",
+        "polar_not_ready_msg": "Polar truth sync is enabled. Connect Polar H10 and wait for both HR and 130 Hz ECG streams before recording.",
+        "polar_contact_warn_title": "Polar Strap Contact Warning",
+        "polar_contact_warn_msg": "Polar H10 reports poor skin contact (Contact=0). Moisten electrodes and adjust the strap.\nStart synchronized recording anyway?",
+        "polar_scan_empty_hint": "No Polar H10 found: wear the strap and disconnect Polar Beat / Flow on your phone",
+        "polar_preview_label": "Polar companions",
+        "polar_signal_note": "Note: Signal performance tests usually do not require Polar truth; uncheck Sync Polar if not needed.",
     },
 }
 
-COMBO_POPUP_QSS = """
-QComboBox QAbstractItemView { background: #1B2A39; color: #E4EDF5;
-    border: 1px solid #466278; padding: 4px;
-    selection-background-color: #24566C; selection-color: #FFFFFF;
-    outline: none; }
-QComboBox QAbstractItemView::item { min-height: 26px; padding: 4px 10px; }
-QComboBox QAbstractItemView::item:selected { background: #24566C; color: #FFFFFF; }
-"""
+COMBO_POPUP_QSS = combo_popup_qss(DARK_THEME)
 
-DARK_QSS = f"""
-QMainWindow, QWidget {{
-    background-color: {COLOR_BG};
-    color: {COLOR_TEXT};
-    font-size: 10pt;
-}}
-QFrame#card {{
-    background-color: {COLOR_CARD};
-    border: 1px solid {COLOR_CARD_BORDER};
-    border-radius: 12px;
-}}
-QLabel {{
-    color: {COLOR_TEXT};
-}}
-QPushButton {{
-    background-color: {COLOR_PRIMARY};
-    color: white;
-    border: none;
-    border-radius: 6px;
-    padding: 6px 16px;
-    font-size: 10pt;
-    font-weight: 500;
-}}
-QPushButton:hover {{
-    background-color: #0EA5C9;
-}}
-QPushButton:disabled {{
-    background-color: #2A3A4E;
-    color: #556677;
-}}
-QPushButton#btn_disconnect {{
-    background-color: {COLOR_RED};
-}}
-QPushButton#btn_disconnect:hover {{
-    background-color: #DC2626;
-}}
-QComboBox {{
-    background-color: {COLOR_CARD};
-    color: {COLOR_TEXT};
-    border: 1px solid {COLOR_CARD_BORDER};
-    border-radius: 6px;
-    padding: 6px 12px;
-    min-width: 120px;
-}}
-QComboBox::drop-down {{
-    border: none;
-}}
-QStatusBar {{
-    background-color: #0A1520;
-    color: {COLOR_TEXT_DIM};
-    font-size: 12px;
-    border-top: 1px solid {COLOR_CARD_BORDER};
-}}
-QProgressBar {{
-    background-color: #1A2332;
-    border: none;
-    border-radius: 4px;
-    text-align: center;
-    color: {COLOR_TEXT};
-    font-size: 11px;
-    min-height: 18px;
-    max-height: 18px;
-}}
-QProgressBar::chunk {{
-    background-color: {COLOR_PRIMARY};
-    border-radius: 4px;
-}}
-QPushButton#btn_panel_switch {{
-    background-color: #1A2332;
-    color: #8899AA;
-    border: 1px solid #2A3A4E;
-    border-radius: 6px;
-    padding: 6px 20px;
-    font-size: 10pt;
-    font-weight: 500;
-    min-width: 70px;
-}}
-QPushButton#btn_panel_switch:checked {{
-    background-color: {COLOR_PRIMARY};
-    color: white;
-    border: 1px solid {COLOR_PRIMARY};
-}}
-QPushButton#btn_panel_switch:hover {{
-    background-color: #0EA5C9;
-}}
-""" + COMBO_POPUP_QSS
+DARK_QSS = app_qss(DARK_THEME)
 
 
 def ui_font(size: int = 10) -> QFont:
@@ -386,17 +359,27 @@ class RecordingInfoDialog(QDialog):
         metadata: Optional[RecordingMetadata],
         lang: str,
         parent: Optional[QWidget] = None,
+        *,
+        polar_sync: bool = False,
+        theme_name: str = "dark",
     ) -> None:
         super().__init__(parent)
         self._lang = lang
+        self._polar_sync = polar_sync
+        self._theme: ThemePalette = get_theme(theme_name)
+        th = self._theme
         self._confirmed_metadata: Optional[RecordingMetadata] = None
         t = TRANSLATIONS[lang]
         self.setWindowTitle(t["recording_info_title"])
         self.setModal(True)
         self.setMinimumWidth(720)
+        self.setStyleSheet(app_qss(th))
 
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(18, 16, 18, 16)
+        layout.setSpacing(12)
         form = QFormLayout()
+        form.setSpacing(10)
         layout.addLayout(form)
 
         self._root_input = QLineEdit(str(save_root))
@@ -404,10 +387,11 @@ class RecordingInfoDialog(QDialog):
         root_row = QWidget()
         root_layout = QHBoxLayout(root_row)
         root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(6)
         root_layout.addWidget(self._root_input, 1)
         browse_button = QPushButton("...")
-        browse_button.setFixedWidth(32)
-        browse_button.setStyleSheet("QPushButton { padding: 4px 6px; }")
+        browse_button.setFixedWidth(34)
+        browse_button.setStyleSheet("QPushButton { padding: 5px 6px; }")
         browse_button.clicked.connect(self._browse_root)
         root_layout.addWidget(browse_button)
         form.addRow(t["recording_root"], root_row)
@@ -415,13 +399,14 @@ class RecordingInfoDialog(QDialog):
         self._experiment_type = QTabBar()
         self._experiment_type.addTab(t["recording_motion"])
         self._experiment_type.addTab(t["recording_signal"])
+        self._experiment_type.addTab(t["recording_pattern_recognition"])
         self._experiment_type.setExpanding(True)
         self._experiment_type.setDrawBase(False)
-        self._experiment_type.setStyleSheet("""
-            QTabBar::tab { background: #1B2A39; color: #A9BED0;
-                border: 1px solid #344B60; padding: 9px 16px; }
-            QTabBar::tab:selected { background: #24566C; color: #FFFFFF;
-                border-color: #54B3CC; }
+        self._experiment_type.setStyleSheet(f"""
+            QTabBar::tab {{ background: {th.card}; color: {th.text_dim};
+                border: 1px solid {th.sec_border}; padding: 9px 16px; border-radius: 6px; margin-right: 4px; }}
+            QTabBar::tab:selected {{ background: {th.tab_selected_bg if th.name == 'light' else '#204A60'}; color: #FFFFFF;
+                border-color: {th.accent_light}; font-weight: 600; }}
         """)
         form.addRow(t["recording_type"], self._experiment_type)
         self._scenario = QComboBox()
@@ -446,13 +431,40 @@ class RecordingInfoDialog(QDialog):
         self._directory_preview = QLabel("--")
         self._directory_preview.setWordWrap(True)
         self._directory_preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._directory_preview.setStyleSheet(f"color: {th.text_dim};")
         self._file_preview = QLabel("--")
         self._file_preview.setWordWrap(True)
         self._file_preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._file_preview.setStyleSheet(f"color: {th.accent_light}; font-weight: 600;")
         form.addRow(t["recording_preview"], self._directory_preview)
         form.addRow("", self._file_preview)
 
+        self._polar_preview_label = QLabel(t["polar_preview_label"])
+        self._polar_preview = QLabel("--")
+        self._polar_preview.setWordWrap(True)
+        self._polar_preview.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._polar_preview.setStyleSheet(f"color: {th.polar};")
+        form.addRow(self._polar_preview_label, self._polar_preview)
+        self._polar_preview_label.setVisible(self._polar_sync)
+        self._polar_preview.setVisible(self._polar_sync)
+
+        self._polar_signal_note = QLabel(t["polar_signal_note"])
+        self._polar_signal_note.setWordWrap(True)
+        self._polar_signal_note.setStyleSheet(
+            f"color: {th.orange}; background: {th.orange_bg}; border: 1px solid {th.orange_border}; "
+            f"border-radius: 6px; padding: 6px 10px; font-size: 9pt;"
+        )
+        self._polar_signal_note.hide()
+        layout.addWidget(self._polar_signal_note)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        cancel_btn = buttons.button(QDialogButtonBox.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setStyleSheet(
+                f"QPushButton {{ background: {th.sec_bg}; color: {th.text}; "
+                f"border: 1px solid {th.sec_border}; padding: 6px 16px; border-radius: 6px; }}"
+                f"QPushButton:hover {{ background: {th.sec_hover}; }}"
+            )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -461,8 +473,10 @@ class RecordingInfoDialog(QDialog):
         self._set_experiment_type(0)
         if metadata is not None:
             self._root_input.setText(str(metadata.save_root))
-            self._experiment_type.setCurrentIndex(
-                1 if is_signal_scenario(metadata.scenario_token) else 0)
+            if is_signal_scenario(metadata.scenario_token):
+                self._experiment_type.setCurrentIndex(1)
+            elif is_pattern_recognition_scenario(metadata.scenario_token):
+                self._experiment_type.setCurrentIndex(2)
             scenario_index = self._scenario.findData(metadata.scenario_token)
             self._scenario.setCurrentIndex(max(scenario_index, 0))
             self._trial.setValue(metadata.trial)
@@ -483,9 +497,14 @@ class RecordingInfoDialog(QDialog):
         return self._confirmed_metadata
 
     def _set_experiment_type(self, index: int) -> None:
-        options = (MOTION_SCENARIOS, SIGNAL_SCENARIOS)[index]
-        self._subject.setVisible(index == 0)
-        self._subject_label.setVisible(index == 0)
+        pattern_options = tuple(
+            (en if self._lang == "en" else zh, token)
+            for zh, en, token in PATTERN_RECOGNITION_SCENARIOS
+        )
+        options = (MOTION_SCENARIOS, SIGNAL_SCENARIOS, pattern_options)[index]
+        self._subject.setVisible(index != 1)
+        self._subject_label.setVisible(index != 1)
+        self._polar_signal_note.setVisible(self._polar_sync and index == 1)
         self._scenario.blockSignals(True)
         self._scenario.clear()
         self._scenario.addItem("--", None)
@@ -509,11 +528,12 @@ class RecordingInfoDialog(QDialog):
 
     def _metadata_from_fields(self) -> RecordingMetadata:
         selected_date = self._record_date.date()
+        scenario = self._scenario.currentData()
         return RecordingMetadata(
             save_root=Path(self._root_input.text()),
-            scenario_token=self._scenario.currentData(),
+            scenario_token=scenario,
             trial=self._trial.value(),
-            subject=self._subject.text().strip() if self._experiment_type.currentIndex() == 0 else "",
+            subject="" if is_signal_scenario(scenario) else self._subject.text().strip(),
             record_date=date(selected_date.year(), selected_date.month(), selected_date.day()),
         )
 
@@ -530,9 +550,13 @@ class RecordingInfoDialog(QDialog):
         except ValueError:
             self._directory_preview.setText("--")
             self._file_preview.setText("--")
+            self._polar_preview.setText("--")
             return
         self._directory_preview.setText(str(paths.directory))
         self._file_preview.setText(paths.raw_path.name)
+        self._polar_preview.setText(
+            f"{paths.polar_hr_path.name}  ·  {paths.polar_ecg_path.name}"
+        )
 
     def accept(self) -> None:
         try:
@@ -547,11 +571,13 @@ class RecordingInfoDialog(QDialog):
 class MonitorWindow(QMainWindow):
     """统一监测主窗口: 管理工具栏、面板切换和状态栏"""
 
-    def __init__(self, parent=None, bind_mac=True, link_locked=False):
+    def __init__(self, parent=None, bind_mac=True, link_locked=False, theme_name: str = "dark"):
         super().__init__(parent)
         self._bind_mac = bind_mac
         self._capture_link_locked = link_locked
         self._lang = "zh"
+        self._theme: ThemePalette = get_theme(theme_name)
+        self._conn_style_state = "dim"
         self.setWindowTitle(TRANSLATIONS[self._lang]["window_title"])
         self.setMinimumSize(1000, 700)
         self.resize(1200, 750)
@@ -565,17 +591,30 @@ class MonitorWindow(QMainWindow):
         self.setFont(ui_font())
         self._connected = False
         self._simulating = False
+        self._sport_hr_mode = False
+        self._sidebar_expanded = True
+        self._polar_manager = PolarManager(parent=self)
         self._raw_panel = self._create_raw_panel()
+        self._sport_hr_sidebar = self._create_sport_hr_sidebar()
+        self._sport_hr_sidebar.hide()
 
         # 主布局
         central = QWidget()
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
-        root.setSpacing(8)
-        root.setContentsMargins(8, 4, 8, 4)
+        root.setSpacing(6)
+        root.setContentsMargins(10, 6, 10, 6)
         self._toolbar = self._build_toolbar()
         root.addWidget(self._toolbar)
-        root.addWidget(self._raw_panel, 1)
+        self.health = HealthBar(self)
+        root.addWidget(self.health)
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(8)
+        body.addWidget(self._sport_hr_sidebar, 0)
+        body.addWidget(self._raw_panel, 1)
+        root.addLayout(body, 1)
 
         # 状态栏
         self._status_bar = QStatusBar()
@@ -583,9 +622,76 @@ class MonitorWindow(QMainWindow):
         self._status_label = QLabel(TRANSLATIONS[self._lang]["disconnected"])
         self._status_bar.addPermanentWidget(self._status_label, 1)
         self._init_capture_log()
+        self._bind_polar_manager()
 
-        self.setStyleSheet(DARK_QSS)
+        self.set_theme(self._theme.name)
         self._update_marker_button()
+
+    def _bind_polar_manager(self) -> None:
+        pm = self._polar_manager
+        panel = self._raw_panel
+        panel.set_polar_devices(pm.devices)
+        panel.polar_scan_requested.connect(self._start_polar_scan)
+        panel.polar_connect_requested.connect(self._connect_polar_device)
+        panel.polar_disconnect_requested.connect(pm.disconnect_device)
+        panel.polar_sync_toggled.connect(self._on_polar_sync_toggled)
+
+        pm.devices_updated.connect(self._on_polar_devices_updated)
+        pm.state_changed.connect(self._on_polar_state_changed)
+        pm.readiness_changed.connect(panel.set_polar_readiness)
+        pm.hr_updated.connect(panel.handle_polar_hr)
+        pm.ecg_updated.connect(panel.handle_polar_ecg)
+        pm.battery_updated.connect(panel.set_polar_battery)
+        pm.error_occurred.connect(self._on_polar_error)
+        pm.unexpected_disconnect.connect(self._on_polar_unexpected_disconnect)
+        pm.reconnected.connect(self._on_polar_reconnected)
+
+    def _start_polar_scan(self) -> None:
+        if self._polar_manager.start_scan():
+            self._raw_panel.set_polar_scanning(True)
+
+    def _on_polar_devices_updated(self, devices: list[PolarDeviceInfo]) -> None:
+        self._raw_panel.set_polar_scanning(False)
+        self._raw_panel.set_polar_devices(devices)
+        if not devices:
+            self._status_label.setText(TRANSLATIONS[self._lang]["polar_scan_empty_hint"])
+
+    def _connect_polar_device(self, device: PolarDeviceInfo) -> None:
+        # 自动勾选「同步真值」（信号性能场景保持用户当前选择）
+        meta = self._raw_recording_metadata
+        if meta is None or not is_signal_scenario(meta.scenario_token):
+            if not self._raw_panel.polar_sync_enabled:
+                self._raw_panel.set_polar_sync_enabled(True)
+        self._polar_manager.connect_device(device)
+
+    def _on_polar_sync_toggled(self, enabled: bool) -> None:
+        self.health.refresh()
+        if not self._simulating:
+            return
+        if enabled:
+            if not self._polar_manager.is_connected:
+                self._polar_manager.start_simulation()
+        elif self._polar_manager.is_simulated:
+            self._polar_manager.stop_simulation()
+
+    def _on_polar_state_changed(self, state: str, detail: str) -> None:
+        self._raw_panel.set_polar_state(
+            state, detail, ready=self._polar_manager.is_ready
+        )
+
+    def _on_polar_error(self, msg: str) -> None:
+        self._status_label.setText(f"Polar: {msg}")
+        self.append_capture_log(f"[POLAR] {msg}\n")
+
+    def _on_polar_unexpected_disconnect(self, reason: str) -> None:
+        self._raw_panel.handle_polar_disconnect(reason)
+        msg = TRANSLATIONS[self._lang]["polar_disconnect_recording"]
+        self._status_label.setText(f"Polar: {msg}")
+        self.append_capture_log(f"[POLAR] unexpected disconnect: {reason}\n")
+
+    def _on_polar_reconnected(self) -> None:
+        self._raw_panel.handle_polar_reconnect()
+        self.append_capture_log("[POLAR] reconnected\n")
 
     def _init_capture_log(self):
         from debug_logging import LogTools
@@ -600,8 +706,61 @@ class MonitorWindow(QMainWindow):
         self._capture_log_tools = LogTools(self._capture_log_display)
         layout.addWidget(self._capture_log_tools)
         self._btn_capture_log = QPushButton("接收日志")
+        self._btn_capture_log.setCursor(Qt.PointingHandCursor)
         self._btn_capture_log.clicked.connect(self._capture_log_dialog.show)
         self._status_bar.addPermanentWidget(self._btn_capture_log)
+        self._apply_capture_log_theme()
+
+    def _apply_capture_log_theme(self) -> None:
+        th = self._theme
+        self._btn_capture_log.setStyleSheet(
+            f"QPushButton {{ background: {th.card}; color: {th.text_dim}; "
+            f"border: 1px solid {th.border}; border-radius: 5px; padding: 2px 10px; font-size: 9pt; }}"
+            f"QPushButton:hover {{ background: {th.sec_hover}; color: {th.text}; border-color: {th.sec_hover_border}; }}"
+        )
+        self._capture_log_dialog.setStyleSheet(app_qss(th))
+
+    @property
+    def theme_name(self) -> str:
+        return self._theme.name
+
+    def set_theme(self, theme_name: str) -> None:
+        self._theme = get_theme(theme_name)
+        th = self._theme
+        self.setStyleSheet(app_qss(th))
+        self._toolbar.setStyleSheet(toolbar_qss(th))
+        self._apply_page_title_style()
+        self._apply_conn_label_style()
+        self._apply_capture_log_theme()
+        self.health.refresh()
+        self._raw_panel.set_theme(th.name)
+        self._sport_hr_sidebar.set_theme(th.name)
+
+    def _apply_page_title_style(self) -> None:
+        th = self._theme
+        if self._sport_hr_mode:
+            self._page_title.setStyleSheet(
+                f"color: {th.pill_sport_text}; background: {th.pill_sport_bg}; "
+                f"border: 1px solid {th.pill_sport_border}; "
+                f"border-radius: 6px; font-size: 9pt; font-weight: 600; padding: 0 8px;"
+            )
+        else:
+            self._page_title.setStyleSheet(
+                f"color: {th.pill_info_text}; background: {th.pill_info_bg}; "
+                f"border: 1px solid {th.pill_info_border}; "
+                f"border-radius: 6px; font-size: 9pt; font-weight: 600; padding: 0 8px;"
+            )
+
+    def _apply_conn_label_style(self) -> None:
+        th = self._theme
+        mapping = {
+            "dim": f"color: {th.text_dim}; font-size: 12px;",
+            "warn": f"color: {th.orange}; font-size: 12px;",
+            "err": f"color: {th.red}; font-size: 12px;",
+            "ok_bold": f"color: {th.green}; font-size: 12px; font-weight: bold;",
+            "err_bold": f"color: {th.red}; font-size: 12px; font-weight: bold;",
+        }
+        self._conn_label.setStyleSheet(mapping.get(self._conn_style_state, mapping["dim"]))
 
     def set_capture_log(self, path: Path):
         self._capture_log_tools.set_path(path)
@@ -619,33 +778,86 @@ class MonitorWindow(QMainWindow):
         from raw_data_panel import RawDataPanel
         return RawDataPanel(self)
 
+    def _create_sport_hr_sidebar(self):
+        from sport_hr_sidebar import SportHRSidebar
+        sidebar = SportHRSidebar(self._save_dir, self)
+        sidebar.marker_requested.connect(self._add_marker_active)
+        sidebar.metadata_changed.connect(self._on_sport_hr_metadata_changed)
+        return sidebar
+
+    @property
+    def sport_hr_mode(self) -> bool:
+        return self._sport_hr_mode
+
+    def set_sport_hr_mode(self, enabled: bool) -> bool:
+        """Toggle Sport-HR dedicated collection mode without breaking active links."""
+        if enabled == self._sport_hr_mode:
+            return True
+        if self._raw_panel.is_recording:
+            QMessageBox.information(self, "正在录制", "请先停止当前录制，再切换采集模式。")
+            return False
+        self._sport_hr_mode = enabled
+        self._sport_hr_sidebar.set_save_root(self._save_dir)
+        self._sport_hr_sidebar.setVisible(enabled and self._sidebar_expanded)
+        self._btn_toggle_sidebar.setVisible(enabled)
+        self._btn_recording_info.setVisible(not enabled)
+        self._raw_panel.set_display_mode("sport_hr" if enabled else "standard")
+        self.health.refresh()
+        if enabled:
+            self._page_title.setText("运动心率专项" if self._lang == "zh" else "Sport-HR")
+            self._apply_page_title_style()
+            if not self._raw_panel.polar_sync_enabled:
+                self._raw_panel.set_polar_sync_enabled(True)
+            self._on_sport_hr_metadata_changed()
+        else:
+            self._page_title.setText(TRANSLATIONS[self._lang]["panel_raw"])
+            self._apply_page_title_style()
+        self._update_sidebar_toggle_button()
+        self._update_marker_button()
+        return True
+
+    def _toggle_sport_hr_sidebar(self) -> None:
+        self._sidebar_expanded = not self._sidebar_expanded
+        if self._sport_hr_mode:
+            self._sport_hr_sidebar.setVisible(self._sidebar_expanded)
+        self._update_sidebar_toggle_button()
+
+    def _update_sidebar_toggle_button(self) -> None:
+        if self._lang == "zh":
+            self._btn_toggle_sidebar.setText("收起登记" if self._sidebar_expanded else "展开登记")
+        else:
+            self._btn_toggle_sidebar.setText("Hide Info" if self._sidebar_expanded else "Show Info")
+
+    def _on_sport_hr_metadata_changed(self) -> None:
+        if not self._sport_hr_mode or self._raw_panel.is_recording:
+            return
+        meta = self._sport_hr_sidebar.current_metadata()
+        if meta is not None:
+            paths = build_recording_paths(meta)
+            self._status_label.setText(str(paths.raw_path))
+
     # ── 工具栏 ───────────────────────────────────────────
 
     def _build_toolbar(self) -> QFrame:
         frame = QFrame()
         frame.setObjectName("toolbar")
-        frame.setStyleSheet(f"""
-            QFrame#toolbar {{ background: {COLOR_CARD}; border: 1px solid {COLOR_CARD_BORDER}; border-radius: 10px; }}
-            QFrame#toolbar QLabel {{ background: transparent; }}
-            QPushButton {{ font-size: 10pt; font-weight: 500; padding: 0 8px; border-radius: 6px; }}
-            QPushButton[secondary="true"] {{ background: #243447; color: {COLOR_TEXT}; border: 1px solid #35485E; }}
-            QPushButton[secondary="true"]:hover {{ background: #30465D; }}
-            QPushButton:disabled {{ background: #202D3D; color: #6F8297; border: none; }}
-            QPushButton#btn_record {{ background: #DC4655; }}
-            QPushButton#btn_record:hover {{ background: #EB5867; }}
-            QPushButton#btn_record[recording="true"] {{ background: #AD2938; border: 1px solid #FF8790; }}
-            QComboBox {{ font-size: 10pt; padding: 0 12px; background: {COLOR_BG}; }}
-            QComboBox#captureLink {{ min-width: 90px; padding: 0 8px; }}
-        """)
+        frame.setStyleSheet(toolbar_qss(self._theme))
         toolbar = QHBoxLayout(frame)
         toolbar.setSizeConstraint(QLayout.SetMinimumSize)
-        toolbar.setContentsMargins(8, 4, 8, 4)
+        toolbar.setContentsMargins(10, 5, 10, 5)
         toolbar.setSpacing(6)
         t = TRANSLATIONS[self._lang]
+
+        def add_divider() -> None:
+            sep = QFrame()
+            sep.setObjectName("toolbarDivider")
+            sep.setFixedSize(1, 20)
+            toolbar.addWidget(sep)
+
         self._page_title = QLabel(t["panel_raw"])
-        self._page_title.setFixedHeight(30)
+        self._page_title.setFixedHeight(28)
         self._page_title.setToolTip("热膜显示与保存均为原始信号（不做中值滤波）")
-        self._page_title.setStyleSheet("color: #AAB9CA; font-size: 10pt; padding: 0 8px;")
+        self._apply_page_title_style()
         toolbar.addWidget(self._page_title)
         self._combo_link = QComboBox()
         self._combo_link.setObjectName("captureLink")
@@ -653,14 +865,14 @@ class MonitorWindow(QMainWindow):
         self._combo_link.addItem(t["link_wireless"], "wireless")
         self._combo_link.addItem(t["link_wired"], "wired")
         self._combo_link.setCurrentIndex(self._combo_link.findData("wireless" if self._bind_mac else "wired"))
-        self._combo_link.setFixedWidth(122)
+        self._combo_link.setFixedWidth(116)
         self._combo_link.setFixedHeight(30)
         self._combo_link.setToolTip(t["link_tooltip"])
         self._combo_link.setEnabled(not self._capture_link_locked)
         self._combo_link.currentIndexChanged.connect(self._on_capture_link_changed)
         toolbar.addWidget(self._combo_link)
         self._combo_port = SerialPortComboBox()
-        self._combo_port.setFixedWidth(100)
+        self._combo_port.setFixedWidth(96)
         self._combo_port.setFixedHeight(30)
         toolbar.addWidget(self._combo_port)
 
@@ -668,6 +880,7 @@ class MonitorWindow(QMainWindow):
             btn = QPushButton(text)
             btn.setProperty("secondary", secondary)
             btn.setFixedHeight(30)
+            btn.setCursor(Qt.PointingHandCursor)
             toolbar.addWidget(btn)
             return btn
 
@@ -676,18 +889,24 @@ class MonitorWindow(QMainWindow):
         self._btn_disconnect.setEnabled(False)
         self._btn_refresh = button(t["refresh"], True)
         self._btn_refresh.clicked.connect(self.refresh_ports)
-        self._btn_clear = button(t["clear"], True)
-        self._btn_clear.clicked.connect(self._clear_active_panel)
+        add_divider()
+        self._btn_recording_info = button(t["recording_info"], True)
+        self._btn_recording_info.clicked.connect(self._open_recording_info)
+        self._btn_toggle_sidebar = button("收起登记", True)
+        self._btn_toggle_sidebar.clicked.connect(self._toggle_sport_hr_sidebar)
+        self._btn_toggle_sidebar.hide()
         self._btn_save_path = button(t["select_save_path"], True)
         self._btn_save_path.setToolTip(str(self._save_dir))
         self._btn_save_path.clicked.connect(self._browse_save_dir)
-        self._btn_recording_info = button(t["recording_info"], True)
-        self._btn_recording_info.clicked.connect(self._open_recording_info)
+        self._btn_clear = button(t["clear"], True)
+        self._btn_clear.clicked.connect(self._clear_active_panel)
         self._btn_marker = button(t["marker"], True)
+        self._btn_marker.setObjectName("btn_marker")
         self._btn_marker.clicked.connect(self._add_marker_active)
         self._btn_record = button(t["record"])
         self._btn_record.setObjectName("btn_record")
         self._btn_record.clicked.connect(self._toggle_record_active)
+        add_divider()
         self._status_dot = StatusDot()
         toolbar.addWidget(self._status_dot)
         self._conn_label = QLabel(t["disconnected"])
@@ -717,6 +936,7 @@ class MonitorWindow(QMainWindow):
                 self._raw_recording_metadata = replace(
                     updated, trial=suggest_next_trial(updated)
                 )
+            self._sport_hr_sidebar.set_save_root(self._save_dir)
             self._update_save_dir_button()
 
     def _update_save_dir_button(self):
@@ -729,6 +949,8 @@ class MonitorWindow(QMainWindow):
             self._raw_recording_metadata,
             self._lang,
             self,
+            polar_sync=self._raw_panel.polar_sync_enabled,
+            theme_name=self._theme.name,
         )
         if dialog.exec_() != QDialog.Accepted or dialog.recording_metadata is None:
             return
@@ -752,6 +974,12 @@ class MonitorWindow(QMainWindow):
         """更新连接状态 UI"""
         t = TRANSLATIONS[self._lang]
         self._connected = connected
+        if self._status_label.text() in (t["disconnected"], t["connected"], t["simulated"]):
+            self._status_label.setText(t["connected"] if connected else t["disconnected"])
+        if not connected:
+            self.health.stop()
+        else:
+            self.health.refresh()
         self._status_dot.set_connected(connected)
         self._btn_connect.setEnabled(not connected)
         self._btn_disconnect.setEnabled(connected)
@@ -759,33 +987,30 @@ class MonitorWindow(QMainWindow):
         self._combo_link.setEnabled(not connected and not self._capture_link_locked)
         if connected:
             self._conn_label.setText(t["mac_configuring"] if self._bind_mac else t["connected"])
-            self._conn_label.setStyleSheet(
-                f"color: {COLOR_ORANGE}; font-size: 12px;"
-            )
+            self._conn_style_state = "warn"
         else:
             self._conn_label.setText(t["disconnected"])
-            self._conn_label.setStyleSheet(
-                f"color: {COLOR_TEXT_DIM}; font-size: 12px;"
-            )
+            self._conn_style_state = "dim"
+        self._apply_conn_label_style()
 
     def show_error(self, msg: str):
         self._conn_label.setText(msg)
         self._conn_label.setToolTip(msg)
-        self._conn_label.setStyleSheet(f"color: {COLOR_RED}; font-size: 12px;")
+        self._conn_style_state = "err"
+        self._apply_conn_label_style()
 
     def on_mac_configured(self, mac: str, success: bool):
         """HJ-380 MAC 绑定配置结果回调"""
+        self.health.model.binding = success
+        self.health.refresh()
         t = TRANSLATIONS[self._lang]
         if success:
             self._conn_label.setText(t["mac_configured"] + mac.upper())
-            self._conn_label.setStyleSheet(
-                f"color: {COLOR_GREEN}; font-size: 12px; font-weight: bold;"
-            )
+            self._conn_style_state = "ok_bold"
         else:
             self._conn_label.setText(t["mac_config_failed"])
-            self._conn_label.setStyleSheet(
-                f"color: {COLOR_RED}; font-size: 12px; font-weight: bold;"
-            )
+            self._conn_style_state = "err_bold"
+        self._apply_conn_label_style()
         self._conn_label.setToolTip(self._conn_label.text())
 
     def update_status(self, text: str):
@@ -794,44 +1019,143 @@ class MonitorWindow(QMainWindow):
     # ── 委托操作 ─────────────────────────────────────────
 
     def _clear_active_panel(self):
+        was_recording = self._raw_panel.is_recording
         self._raw_panel._clear_screen()
+        if was_recording and self._sport_hr_mode:
+            self._sport_hr_sidebar.on_recording_stopped()
         self._update_record_button()
         self._update_marker_button()
         t = TRANSLATIONS[self._lang]
         self._status_label.setText(t["clear_confirm"])
 
+    def _notify_polar_not_ready(self) -> None:
+        t = TRANSLATIONS[self._lang]
+        self.show_error(t["polar_not_ready_msg"])
+        self._status_label.setText(t["polar_not_ready_msg"])
+        if self.isVisible():
+            QMessageBox.warning(self, t["polar_not_ready_title"], t["polar_not_ready_msg"])
+
+    def _confirm_poor_polar_contact(self) -> bool:
+        t = TRANSLATIONS[self._lang]
+        self._status_label.setText(t["polar_contact_poor"])
+        if not self.isVisible():
+            return True
+        reply = QMessageBox.warning(
+            self,
+            t["polar_contact_warn_title"],
+            t["polar_contact_warn_msg"],
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        return reply == QMessageBox.Yes
+
     def _toggle_record_active(self):
         if self._raw_panel.is_recording:
+            if self._sport_hr_mode:
+                self._raw_panel.update_sport_hr_processing_meta(
+                    self._sport_hr_sidebar.build_processing_metadata()
+                )
             self._raw_panel._stop_recording()
-        elif self._raw_recording_metadata is None:
-            self.show_error(TRANSLATIONS[self._lang]["recording_info_required"])
-            return
+            if self._sport_hr_mode:
+                self._sport_hr_sidebar.on_recording_stopped()
         else:
+            if self._sport_hr_mode:
+                metadata = self._sport_hr_sidebar.current_metadata()
+                if metadata is None:
+                    if not self._sidebar_expanded:
+                        self._toggle_sport_hr_sidebar()
+                    self.show_error("请先在左侧完成受试者登记")
+                    return
+                extra_meta = self._sport_hr_sidebar.build_processing_metadata()
+            else:
+                metadata = self._raw_recording_metadata
+                if metadata is None:
+                    self.show_error(TRANSLATIONS[self._lang]["recording_info_required"])
+                    return
+                extra_meta = None
+
+            polar_recorder: Optional[PolarSyncRecorder] = None
             try:
-                paths = build_recording_paths(self._raw_recording_metadata)
+                paths = build_recording_paths(metadata)
                 ensure_recording_available(paths)
-                self._raw_panel._toggle_record(raw_path=paths.raw_path)
+                if not self.health.confirm_recording():
+                    return
+                diagnostics = None
+                if self.health.log:
+                    diagnostics = {
+                        "session": self.health.log.csv.name,
+                        "uid": self.health.model.info.uid if self.health.model.info else None,
+                        "preflight": {k: v.label for k, v in self.health.checks().items()},
+                    }
+                if self._raw_panel.polar_sync_enabled:
+                    if not self._polar_manager.is_ready:
+                        self._notify_polar_not_ready()
+                        return
+                    last_hr = self._polar_manager.last_hr
+                    if (
+                        last_hr is not None
+                        and last_hr.contact_supported
+                        and last_hr.contact_detected is False
+                        and not self._confirm_poor_polar_contact()
+                    ):
+                        return
+                    dev = self._polar_manager.active_device
+                    polar_recorder = PolarSyncRecorder(
+                        paths.polar_hr_path,
+                        paths.polar_ecg_path,
+                        record_start_mono=time.monotonic(),
+                        device_name=dev.name if dev else "",
+                        device_address=dev.address if dev else "",
+                        battery_percent=self._polar_manager.battery_percent,
+                        simulated=self._polar_manager.is_simulated,
+                    )
+                self._raw_panel._toggle_record(
+                    raw_path=paths.raw_path,
+                    polar_recorder=polar_recorder,
+                    extra_processing_meta=extra_meta,
+                    diagnostics=diagnostics,
+                )
             except (OSError, ValueError, FileExistsError) as exc:
+                if polar_recorder is not None:
+                    polar_recorder.close()
                 self.show_error(str(exc))
                 return
+            if self._sport_hr_mode:
+                self._sport_hr_sidebar.on_recording_started()
+            suffix = " (+ Polar HR/ECG)" if polar_recorder is not None else ""
             self._status_label.setText(
-                f"{TRANSLATIONS[self._lang]['recording_to']} {paths.raw_path}"
+                f"{TRANSLATIONS[self._lang]['recording_to']} {paths.raw_path}{suffix}"
             )
+        self.health.refresh("录制开始" if self._raw_panel.is_recording else "录制结束")
         self._update_record_button()
         self._update_marker_button()
 
     def _add_marker_active(self):
-        self._raw_panel.add_marker()
+        if self._sport_hr_mode and self._raw_panel.is_recording:
+            note = self._sport_hr_sidebar.consume_next_marker_note()
+            self._raw_panel.add_marker(note=note)
+        else:
+            self._raw_panel.add_marker()
         self._update_marker_button()
 
     def _update_marker_button(self):
         t = TRANSLATIONS[self._lang]
-        self._btn_marker.setEnabled(self._raw_panel.is_recording)
+        recording = self._raw_panel.is_recording
+        self._btn_marker.setEnabled(recording)
+        self._btn_marker.setProperty("recording", recording)
+        self._btn_marker.style().unpolish(self._btn_marker)
+        self._btn_marker.style().polish(self._btn_marker)
         cnt = self._raw_panel.marker_count
         if cnt > 0:
             self._btn_marker.setText(f"{t['marker']} ({cnt})")
         else:
             self._btn_marker.setText(t["marker"])
+        if self._sport_hr_mode and recording:
+            self._btn_marker.setToolTip(
+                f"下一标准打标：{self._sport_hr_sidebar.peek_next_marker_note()}"
+            )
+        else:
+            self._btn_marker.setToolTip("")
 
     def _toggle_language(self):
         self._lang = "en" if self._lang == "zh" else "zh"
@@ -846,7 +1170,12 @@ class MonitorWindow(QMainWindow):
         self._btn_clear.setText(t["clear"])
         self._btn_recording_info.setText(t["recording_info"])
         self._btn_lang.setText(t["lang"])
-        self._page_title.setText(t["panel_raw"])
+        self._page_title.setText(
+            ("运动心率专项" if self._lang == "zh" else "Sport-HR")
+            if self._sport_hr_mode
+            else t["panel_raw"]
+        )
+        self._update_sidebar_toggle_button()
         self._combo_link.setItemText(self._combo_link.findData("wireless"), t["link_wireless"])
         self._combo_link.setItemText(self._combo_link.findData("wired"), t["link_wired"])
         self._combo_link.setToolTip(t["link_tooltip"])
@@ -866,6 +1195,8 @@ class MonitorWindow(QMainWindow):
     def start_raw_simulation(self):
         self._simulating = True
         self._raw_panel.start_simulation()
+        if self._raw_panel.polar_sync_enabled and not self._polar_manager.is_connected:
+            self._polar_manager.start_simulation()
         self.set_connected(True)
         self._conn_label.setText(TRANSLATIONS[self._lang]["simulated"])
         self._status_label.setText(self._conn_label.text())
@@ -873,10 +1204,18 @@ class MonitorWindow(QMainWindow):
     def stop_simulations(self):
         self._simulating = False
         self._raw_panel.stop_simulation()
+        if self._polar_manager.is_simulated:
+            self._polar_manager.stop_simulation()
 
     def closeEvent(self, event):
         self.stop_simulations()
+        if self._raw_panel.is_recording and self._sport_hr_mode:
+            self._raw_panel.update_sport_hr_processing_meta(
+                self._sport_hr_sidebar.build_processing_metadata()
+            )
         self._raw_panel._stop_recording()
+        self.health.stop()
+        self._polar_manager.cleanup()
         super().closeEvent(event)
 
 
