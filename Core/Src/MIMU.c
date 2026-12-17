@@ -78,6 +78,13 @@ uint8_t MAG_Read(uint8_t RegAddress){
 
 
 /* ── 加速度计6字节突发读取 (小端序, OUT_X_L_XL=0x28) ── */
+static volatile uint32_t spi_errors;
+
+uint32_t MIMU_SpiErrors(void)
+{
+    return spi_errors;
+}
+
 void ACC_6BytesRead(void){
 	HAL_GPIO_WritePin(CS_A_G_GPIO_Port, CS_A_G_Pin, GPIO_PIN_RESET);
 	HAL_GPIO_WritePin(CS_M_GPIO_Port, CS_M_Pin, GPIO_PIN_SET);
@@ -86,7 +93,7 @@ void ACC_6BytesRead(void){
 	uint8_t spiRxData[7] = {0};
 	spiTxData[0] = 0x80 | 0x28;  // 读 OUT_X_L_XL, IF_ADD_INC 自动递增
 
-	HAL_SPI_TransmitReceive(&hspi2, spiTxData, spiRxData, 7, MIMU_SPI_TIMEOUT_MS);
+	if (HAL_SPI_TransmitReceive(&hspi2, spiTxData, spiRxData, 7, MIMU_SPI_TIMEOUT_MS) != HAL_OK) spi_errors++;
 
 	for(uint8_t i = 0; i < 6; i++){
 		ACC_XYZ[i] = spiRxData[i+1];
@@ -105,7 +112,7 @@ void GYRO_6BytesRead(void){
 	uint8_t spiRxData[7] = {0};
 	spiTxData[0] = 0x80 | 0x18;  // 读 OUT_X_L_G, IF_ADD_INC 自动递增
 
-	HAL_SPI_TransmitReceive(&hspi2, spiTxData, spiRxData, 7, MIMU_SPI_TIMEOUT_MS);
+	if (HAL_SPI_TransmitReceive(&hspi2, spiTxData, spiRxData, 7, MIMU_SPI_TIMEOUT_MS) != HAL_OK) spi_errors++;
 
 	for(uint8_t i = 0; i < 6; i++){
 		GYRO_XYZ[i] = spiRxData[i+1];

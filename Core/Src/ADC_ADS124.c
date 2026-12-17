@@ -4,13 +4,20 @@
 
 extern uint8_t DIN[4];
 extern uint8_t DOUT[4];
-extern uint8_t ADC_1to4Voltage_flag;
+extern volatile uint8_t ADC_1to4Voltage_flag;
+
+static volatile uint32_t spi_errors;
+
+uint32_t ADC_SpiErrors(void)
+{
+    return spi_errors;
+}
 
 // 读取adc寄存器的值 (阻塞式, 仅3字节, 避免DMA栈缓冲区生命周期问题)
 void ADC_RREG(uint8_t Address_Reg, uint8_t *rxData){
 	uint8_t spiTxData[3] = {0};
 	spiTxData[0] = 0x20 | Address_Reg;
-	HAL_SPI_TransmitReceive(&hspi1, spiTxData, rxData, 3, 0xffff);
+	if (HAL_SPI_TransmitReceive(&hspi1, spiTxData, rxData, 3, 0xffff) != HAL_OK) spi_errors++;
 }
 
 
@@ -20,14 +27,14 @@ void ADC_WREG(uint8_t Address_Reg, uint8_t txData){
 	spiTxData[0] = 0x40 | Address_Reg;
 	spiTxData[2] = txData;
 	uint8_t spiRxData[3] = {0};
-	HAL_SPI_TransmitReceive(&hspi1, spiTxData, spiRxData, 3, 0xffff);
+	if (HAL_SPI_TransmitReceive(&hspi1, spiTxData, spiRxData, 3, 0xffff) != HAL_OK) spi_errors++;
 }
 
 
 // RDATA  读取电压转换值
 void ADC_RDATA(uint8_t *pRxData){
 	uint8_t pRxBuf[4] = {0};  //用于接收4个字节的数据，其中第1个字节没用，后3个字节去前2个字节用于传输
-	HAL_SPI_TransmitReceive(&hspi1, DIN, pRxBuf, 4, 0xffff);
+	if (HAL_SPI_TransmitReceive(&hspi1, DIN, pRxBuf, 4, 0xffff) != HAL_OK) spi_errors++;
 	*pRxData = pRxBuf[1];
 	pRxData++;
 	*pRxData = pRxBuf[2];

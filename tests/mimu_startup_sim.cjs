@@ -67,9 +67,10 @@ const imports = {
     }
     if (scenario.read_after_polls) instance.exports.Test_DataISR();
     instance.exports.Test_BuildStatus();
+    const health=Buffer.from(Array.from({length:53}, (_,index) => instance.exports.Test_HealthByte(index))).toString("hex");
     const status=Buffer.from(Array.from({length:73}, (_,index) => instance.exports.Test_StatusByte(index))).toString('hex');
     process.stdout.write(JSON.stringify({output, calibrated, loaded, ready: instance.exports.Test_Ready(),
         identity_reads: identityReads, configurations, data_reads: dataReads, irq_reads_during_delay: irqReadsDuringDelay,
         irq_cs_writes_during_delay: irqCsWritesDuringDelay,
-        ready_history: readyHistory, state_history: stateHistory, state: instance.exports.Test_State(), status, elapsed: tick}));
+        ready_history: readyHistory, state_history: stateHistory, state: instance.exports.Test_State(), status, health, elapsed: tick}));
 })().catch(error => { console.error(error); process.exit(1); });

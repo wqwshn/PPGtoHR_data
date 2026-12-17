@@ -121,8 +121,9 @@ void Error_Handler(void);
 
 #define MODE_HEART_RATE 0
 #define MODE_SPO2       1
+#define MODE_GREEN_ONLY 2
 #ifndef CURRENT_WORK_MODE
-#define CURRENT_WORK_MODE    MODE_HEART_RATE   /* 0=心率模式, 1=血氧模式 */
+#define CURRENT_WORK_MODE    MODE_HEART_RATE   /* 0=三光路心率模式, 1=血氧模式, 2=仅绿光运动心率模式 */
 #endif
 
 /* 数据发送模式选择 (两种模式互斥, 不会同时发送)
@@ -237,9 +238,12 @@ void BP_RxIRQ(void);
 
 /* Raw 链路诊断 STATUS v3 帧: 73字节, 1Hz, 帧头 0xAA 0xDD */
 #define STATUS_HEADER_BYTE_1 0xDD
-#define RAW_DIAG_PROTOCOL_VERSION 3
+#define RAW_DIAG_PROTOCOL_VERSION 4
+#define HEALTH_PACKET_LEN 53
+#define HEALTH_HEADER_BYTE_1 0xDE
+#define ACQUISITION_FW_VERSION 0x0100U
 #define STATUS_PACKET_LEN 73
-#define STATUS_XOR_CHECK_LEN 69  /* version(1) + uint32计数器(16*4) + MIMU状态(4) */
+#define STATUS_XOR_CHECK_LEN 69  /* version(1) + uint32计数器(16*4) + 监测状态(4) */
 #define STATUS_XOR_INDEX 71
 #define STATUS_FOOTER_INDEX 72
 

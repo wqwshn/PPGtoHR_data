@@ -42,7 +42,7 @@ def build_startup_wasm(tmp_path_factory, recovery):
     end = main.index("#if (PPG_DEFAULT_CHANNEL != 0)", start)
     defines = "\n".join(re.findall(r"^#define\s+\w+\s+0x[0-9A-Fa-f]+", (ROOT / "Core/Inc/MIMU.h").read_text(encoding="utf-8"), re.M))
     header = (ROOT / "Core/Inc/main.h").read_text(encoding="utf-8")
-    status_defines = "\n".join(re.findall(r"^#define (?:MIMU_STATE_\w+|STATUS_\w+|RAW_DIAG_PROTOCOL_VERSION)\s+\S+", header, re.M))
+    status_defines = "\n".join(re.findall(r"^#define (?:MIMU_STATE_\w+|STATUS_\w+|HEALTH_\w+|ACQUISITION_FW_VERSION|RAW_DIAG_PROTOCOL_VERSION)\s+\S+", header, re.M))
     source = status_defines + r'''
 #include <stdint.h>
 #define HAL_OK 0
@@ -68,9 +68,20 @@ uint32_t raw_diag_frame_counter, raw_diag_tx_start_counter, raw_diag_tx_done_cou
 uint32_t raw_diag_tx_busy_counter, raw_diag_tx_error_counter, raw_diag_ppg_fifo_empty_counter;
 uint32_t raw_diag_ppg_fifo_overflow_counter, raw_diag_ppg_fifo_sample_total_counter;
 uint32_t raw_diag_ppg_fifo_nonempty_counter, raw_diag_ppg_fifo_single_sample_counter, raw_diag_ppg_fifo_multi_sample_counter;
-static uint8_t statusData[STATUS_PACKET_LEN];
+static uint8_t statusData[STATUS_PACKET_LEN], healthData[HEALTH_PACKET_LEN];
+uint32_t HAL_GetUIDw0(void) {return 0x12345678;}
+uint32_t HAL_GetUIDw1(void) {return 0x9ABCDEFF;}
+uint32_t HAL_GetUIDw2(void) {return 0xFEAABC12;}
+uint32_t ADC_SpiErrors(void) {return 7;}
+uint32_t MIMU_SpiErrors(void) {return 9;}
+uint32_t boot_reset_flags=0x08000000, ppg_errors=13, ppg_recoveries=1, ppg_lost=3;
+uint32_t ppg_empty_run=33, adc_timeouts=6, ppg_last_fault=2, ppg_last_reg=255;
 static uint8_t mimu_state = MIMU_STATE_INITIALIZING;
-uint8_t raw_diag_status_pending;
+uint8_t raw_diag_status_pending,health_pending,ppg_fault,adc_verified=1;
+#define PPG_DEFAULT_CHANNEL 2
+#define CURRENT_WORK_MODE 2
+#define BLE_RF_DISABLED 0
+#define HOTFILM_FAST_AVERAGE 0
 typedef struct {int unused;} TIM_HandleTypeDef;
 TIM_HandleTypeDef htim16;
 static volatile uint8_t mimu_ready;
@@ -95,6 +106,7 @@ uint8_t CheckXOR(uint8_t *data, uint8_t length) {uint8_t result=0; while(length-
     source += defines + "\n" + function_source(driver, "MIMU_Init")
     source += "\n" + function_source(main, "WriteU32BE")
     source += "\n" + function_source(main, "BuildStatusFrame")
+    source += "\n" + function_source(main, "BuildHealthFrame")
     for name in ("MIMU_Startup", "MIMU_PollRecovery"):
         if re.search(rf"void {name}\(void\)\s*\{{", main):
             source += "\n" + function_source(main, name)
@@ -105,7 +117,8 @@ uint8_t CheckXOR(uint8_t *data, uint8_t length) {uint8_t result=0; while(length-
     source += f"\nvoid Test_Poll(void) {{{poll}}}\n"
     source += "\nuint8_t Test_Ready(void) {return mimu_ready;}\n"
     source += "\nuint8_t Test_State(void) {return mimu_state;}\n"
-    source += "\nvoid Test_BuildStatus(void) {BuildStatusFrame();}\n"
+    source += "\nvoid Test_BuildStatus(void) {BuildStatusFrame(); BuildHealthFrame();}\n"
+    source += "\nuint8_t Test_HealthByte(unsigned i) {return healthData[i];}\n"
     source += "\nuint8_t Test_StatusByte(unsigned index) {return statusData[index];}\n"
     source += "\nvoid Test_DataISR(void) {ADC_1to4Voltage_flag=4; HAL_GPIO_EXTI_Callback(DRDY_Pin);}\n"
     source += "\nvoid Test_UartBusy(void) {huart2.gState=1;}\n"
@@ -216,3 +229,13 @@ def test_firmware_status_snapshot_preserves_init_result_for_late_receiver(startu
     assert status is not None
     assert status.mimu_state == state
     assert status.imu_error_counter == failures
+
+def test_real_firmware_health_frame_decodes_in_monitor(startup_wasm):
+    import sys
+    sys.path.insert(0, str(ROOT / "tools/monitor"))
+    from protocol import HealthPacket, parse_health_packet, parse_status_packet
+    data = simulate(startup_wasm, {})
+    status = parse_status_packet(bytes.fromhex(data["status"]))
+    assert (status.protocol_version, status.work_mode, status.ppg_channel, status.adc_state) == (4, 2, 2, 1)
+    assert parse_health_packet(bytes.fromhex(data["health"])) == HealthPacket(
+        "123456789ABCDEFFFEAABC12", 0x08000000, 13, 1, 3, 33, 6, 2, 255, "1.0", 7, 9)

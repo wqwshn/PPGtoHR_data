@@ -75,11 +75,11 @@ void MAX_WriteOneByte(uint16_t WriteAddr, uint8_t DataToWrite)
 {
 	IIC_Start();
 	IIC_Send_Byte(0XAE);     // 发送器件写地址
-	IIC_Wait_Ack();
+	if (IIC_Wait_Ack()) return;  /* NACK 时底层已 STOP */
 	IIC_Send_Byte(WriteAddr); // 发送寄存器地址
-	IIC_Wait_Ack();
+	if (IIC_Wait_Ack()) return;  /* NACK 时底层已 STOP */
 	IIC_Send_Byte(DataToWrite); // 发送数据
-	IIC_Wait_Ack();
+	if (IIC_Wait_Ack()) return;  /* NACK 时底层已 STOP */
 	IIC_Stop();              // 产生停止信号
 }
 

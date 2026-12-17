@@ -2,6 +2,8 @@
 #define _MIMU_H
 #include "main.h"
 #include "spi.h"
+
+uint32_t MIMU_SpiErrors(void);
 #include "usart.h"
 
 /* ── LSM9DS1 A/G 寄存器地址定义 ── */

@@ -140,4 +140,25 @@
 #error "Multi-LED triple-wavelength mode currently supports 50Hz and 100Hz only"
 #endif
 
+/* ============================================================
+ * 仅绿光运动心率模式配置 (MODE_GREEN_ONLY, 100Hz MCU 汇总)
+ * - 仅启用 SLOT1=Green(011), SLOT2/3/4 禁用; FIFO 每样本仅 3 字节
+ * - SPO2_CONFIG = 0x73: ADC=16384nA(11) | SR=800sps(100) | PW=411us/18-bit(11)
+ *   单路周期 1250us > 1107us 完整通道间隔，不触发芯片自动降速
+ * - FIFO_CONFIG = 0x5F: SMP_AVE=4x(010) | ROLLOVER(1) | A_FULL=15(1111)
+ *   FIFO 有效输出 200sps，MCU 100Hz 轮询取 Q4 均值实现 ~8x 过采样
+ * - MAX30101 绿光由 LED3_PA(0x0E) + LED4_PA(0x0F) 并联驱动，全开 0xFF 追求最高 SNR
+ * ============================================================ */
+#define MAX30101_GREEN_ONLY_SPO2_CONFIG_VAL    0x73U
+#define MAX30101_GREEN_ONLY_FIFO_CONFIG_VAL    0x5FU
+#define MAX30101_GREEN_ONLY_CTRL1_VAL          0x03U
+#define MAX30101_GREEN_ONLY_CTRL2_VAL          0x00U
+#define MAX30101_GREEN_ONLY_LED1_PA_VAL        0x00U
+#define MAX30101_GREEN_ONLY_LED2_PA_VAL        0x00U
+#define MAX30101_GREEN_ONLY_LED3_PA_VAL        0xFFU
+#define MAX30101_GREEN_ONLY_LED4_PA_VAL        0xFFU
+#define MAX30101_GREEN_ONLY_FIFO_SAMPLE_BYTES  3U
+#define MAX30101_GREEN_ONLY_PPG_RIGHT_SHIFT    0U
+#define MAX30101_GREEN_ONLY_PPG_VALID_MASK     0x03FFFFU
+
 #endif /* __SAMPLE_RATE_CONFIG_H */

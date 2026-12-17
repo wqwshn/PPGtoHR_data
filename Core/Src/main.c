@@ -63,7 +63,7 @@ volatile uint8_t rx_len = 0;
 volatile uint8_t recv_end_flag = 0;
 
 /* ----------------- 外部关联变量 ----------------- */
-uint8_t ADC_1to4Voltage_flag = 0; // ADC采集状态机
+volatile uint8_t ADC_1to4Voltage_flag = 0; // ADC采集状态机
 uint8_t ACC_XYZ[6]  = {0};         // MIMU 原始数据
 uint8_t GYRO_XYZ[6] = {0};
 uint8_t MAG_XYZ[6]  = {0};
@@ -74,6 +74,15 @@ uint8_t DOUT[4] = {0, 0, 0, 0};
 /* 发送缓冲区 */
 uint8_t allData[50] = {0};
 static uint8_t statusData[STATUS_PACKET_LEN] = {0};
+static uint8_t healthData[HEALTH_PACKET_LEN];
+static uint32_t boot_reset_flags;
+/* HEALTH 状态开始 */
+static volatile uint8_t health_pending;
+static volatile uint8_t adc_verified;  /* 0 等待，1 已验证，2 身份异常，3 配置异常 */
+static volatile uint8_t ppg_fault, ppg_last_fault, ppg_last_reg;
+static volatile uint32_t ppg_errors, ppg_recoveries, ppg_lost, ppg_empty_run;
+static volatile uint32_t adc_timeouts;
+/* HEALTH 状态结束 */
 static uint16_t raw_packet_seq = 0;
 #if HOTFILM_FAST_AVERAGE
 static uint8_t hf_tx_data[PACKET_LEN];
@@ -140,19 +149,26 @@ static uint8_t algorithm_initialized = 0;
 uint8_t CheckXOR(uint8_t *Buf, uint8_t Len);
 static void WriteU32BE(uint8_t *dst, uint32_t value);
 static void BuildStatusFrame(void);
+static void BuildHealthFrame(void);
 static void Acquisition_DebugPoll(void);
 static void Acquisition_DebugADC(const char *phase);
 static void MIMU_Startup(void);
 static void MIMU_PollRecovery(void);
 #if (PPG_DEFAULT_CHANNEL != 0)
 static uint8_t Acquisition_DebugPPG(uint8_t configured);
+static uint8_t PPG_PendingSamples(void);
+static uint8_t PPG_ReadSample(uint8_t *buf, uint8_t len);
+static void PPG_Account(uint8_t sample_count);
 #endif
 
 // PPG配置函数
 #if (CURRENT_WORK_MODE == MODE_SPO2)
 static void PPG_Config_SpO2_Hardcoded(void);
-#endif
+#elif defined(MODE_GREEN_ONLY) && (CURRENT_WORK_MODE == MODE_GREEN_ONLY)
+static void PPG_Config_GreenOnly_Hardcoded(void);
+#else
 static void PPG_Config_Green_Hardcoded(void);
+#endif
 
 #if (ENABLE_BLE_CONFIG && !BLE_RF_DISABLED)
 static void BLE_Init(void);
@@ -185,6 +201,8 @@ int main(void)
   /* MCU Configuration--------------------------------------------------------*/
 
   /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  boot_reset_flags = RCC->CSR;
+  __HAL_RCC_CLEAR_RESET_FLAGS();
   HAL_Init();
 
   /* USER CODE BEGIN Init */
@@ -235,6 +253,11 @@ int main(void)
 
   // 等待电源稳定，发送调试信息
   HAL_UART_Transmit(&huart2, (uint8_t*)"DEBUG: Power On (5V & 1.8V)...\r\n", 32, 1000);
+#if ENABLE_RAW_DATA_PACKET
+  /* 标定较长，先发一次 UID，启动中断时也能关联主板。 */
+  BuildHealthFrame();
+  HAL_UART_Transmit(&huart2, healthData, HEALTH_PACKET_LEN, 100);
+#endif
   HAL_Delay(500);
 
   /* ====================================================================
@@ -304,6 +327,14 @@ int main(void)
   /* 2. ADC 检测 (阻塞式) */
   if (ENABLE_ACQUISITION_DEBUG) Acquisition_DebugADC("pre-init");
   while (!ADC_check()) {
+      adc_verified = 2;
+      adc_timeouts++;
+#if ENABLE_RAW_DATA_PACKET
+      BuildStatusFrame();
+      HAL_UART_Transmit(&huart2, statusData, STATUS_PACKET_LEN, 100);
+      BuildHealthFrame();
+      HAL_UART_Transmit(&huart2, healthData, HEALTH_PACKET_LEN, 100);
+#endif
       HAL_UART_Transmit(&huart2, (uint8_t*)ADCbuff, sizeof(ADCbuff), 100);
       HAL_UART_Transmit(&huart2, (uint8_t*)"\r\n", 2, 100);
       HAL_Delay(500);
@@ -329,25 +360,33 @@ int main(void)
 
 #if (PPG_DEFAULT_CHANNEL != 0)
   /* 3. MAX30101 初始化 (通过通道接口) */
-  PPG_Init();
-  {
-      static const uint8_t note[] = "[DEBUG-acq] PPG init writes done; verification pending\r\n";
-      if (ENABLE_ACQUISITION_DEBUG) HAL_UART_Transmit(&huart2, (uint8_t *)note, sizeof(note) - 1, 1000);
-  }
-  HAL_Delay(200);
+  for (unsigned attempt = 0; attempt < 3; ++attempt) {
+      PPG_Init();
+      {
+          static const uint8_t note[] = "[DEBUG-acq] PPG init writes done; verification pending\r\n";
+          if (ENABLE_ACQUISITION_DEBUG) HAL_UART_Transmit(&huart2, (uint8_t *)note, sizeof(note) - 1, 1000);
+      }
+      HAL_Delay(200);
 
-  /* 4. 根据当前模式配置 PPG 参数 */
+      /* 4. 根据当前模式配置 PPG 参数 */
 #if (CURRENT_WORK_MODE == MODE_SPO2)
-  PPG_Config_SpO2_Hardcoded();
-  HAL_UART_Transmit(&huart2, (uint8_t*)"DEBUG: PPG SpO2 Mode Config.\r\n", 30, 100);
+      PPG_Config_SpO2_Hardcoded();
+      HAL_UART_Transmit(&huart2, (uint8_t*)"DEBUG: PPG SpO2 Mode Config.\r\n", 30, 100);
+#elif defined(MODE_GREEN_ONLY) && (CURRENT_WORK_MODE == MODE_GREEN_ONLY)
+      PPG_Config_GreenOnly_Hardcoded();
+      {
+          static const uint8_t msg[] = "DEBUG: PPG Green-Only Mode Config (800sps/4x, 18-bit, LED3/4=0xFF).\r\n";
+          HAL_UART_Transmit(&huart2, (uint8_t *)msg, sizeof(msg) - 1, 100);
+      }
 #else
-  PPG_Config_Green_Hardcoded();
-  HAL_UART_Transmit(&huart2, (uint8_t*)"DEBUG: PPG HR Mode Config.\r\n", 28, 100);
+      PPG_Config_Green_Hardcoded();
+      HAL_UART_Transmit(&huart2, (uint8_t*)"DEBUG: PPG HR Mode Config.\r\n", 28, 100);
 #endif
 
-  /* STOP 后留出空闲时间，再检查 MCU 是否释放及引脚实际电平。 */
-  HAL_Delay(2);
-  Acquisition_DebugPPG(1);
+      /* STOP 后留出空闲时间，再检查 MCU 是否释放及引脚实际电平。 */
+      HAL_Delay(2);
+      if (Acquisition_DebugPPG(1)) break;
+  }
 #endif /* PPG enabled */
 
   /* ====================================================================
@@ -439,16 +478,35 @@ int main(void)
         ADC_1to4Voltage_flag = 4;
     }
     raw_diag_adc_error_counter = HF_ADC_ErrorCount();
-    /* 未获得两路Ut首个有效值时仍上报状态，不能将初始0伪装成测量。 */
-    if (!hf_ut_initialized && raw_diag_status_pending && huart2.gState == HAL_UART_STATE_READY) {
-        BuildStatusFrame();
-        if (HAL_UART_Transmit_DMA(&huart2, statusData, STATUS_PACKET_LEN) == HAL_OK) {
-            raw_diag_dma_tx_kind = 2;
-            raw_diag_status_pending = 0;
-        }
-    }
 #endif
     MIMU_PollRecovery();
+#if ENABLE_RAW_DATA_PACKET
+    /* 没有 Raw 完成回调时，仍向晚连接的接收端报告 ADC 停滞。 */
+    static uint32_t last_raw_ms;
+    if ((raw_diag_status_pending || health_pending) &&
+        (uint32_t)(HAL_GetTick() - last_raw_ms) >= 100U &&
+        huart2.gState == HAL_UART_STATE_READY) {
+        if (raw_diag_status_pending) {
+            BuildStatusFrame();
+            if (HAL_UART_Transmit_DMA(&huart2, statusData, STATUS_PACKET_LEN) == HAL_OK) {
+                adc_timeouts++;
+                raw_diag_dma_tx_kind = 2;
+                raw_diag_status_pending = 0;
+            }
+        } else {
+            BuildHealthFrame();
+            if (HAL_UART_Transmit_DMA(&huart2, healthData, HEALTH_PACKET_LEN) == HAL_OK) {
+                raw_diag_dma_tx_kind = 2;
+                health_pending = 0;
+            }
+        }
+    }
+    if (ADC_1to4Voltage_flag == 4
+#if HOTFILM_FAST_AVERAGE
+        && hf_ut_initialized
+#endif
+    ) last_raw_ms = HAL_GetTick();
+#endif
     Acquisition_DebugPoll();
 #if BLE_RF_EXPERIMENT || BLE_POWER_EXPERIMENT
     RF_Poll();
@@ -586,23 +644,7 @@ int main(void)
 #if (PPG_DEFAULT_CHANNEL == 0)
       memset(&allData[PPG_START_INDEX], 0, 9);
 #else
-      uint8_t wr_ptr = PPG_ReadOneByte(FIFO_WR_PTR_REG);
-      uint8_t rd_ptr = PPG_ReadOneByte(FIFO_RD_PTR_REG);
-      uint8_t sample_count = (wr_ptr - rd_ptr) & 0x1F;
-      if (sample_count == 0) {
-          raw_diag_ppg_fifo_empty_counter++;
-      } else {
-          raw_diag_ppg_fifo_sample_total_counter += sample_count;
-          raw_diag_ppg_fifo_nonempty_counter++;
-          if (sample_count == 1U) {
-              raw_diag_ppg_fifo_single_sample_counter++;
-          } else {
-              raw_diag_ppg_fifo_multi_sample_counter++;
-          }
-          if (sample_count >= 31U) {
-              raw_diag_ppg_fifo_overflow_counter++;
-          }
-      }
+      uint8_t sample_count = PPG_PendingSamples();
 
 #if (CURRENT_WORK_MODE == MODE_SPO2)
       /* --- 3.1 血氧模式: Red+IR Q4 均值采集 --- */
@@ -610,7 +652,7 @@ int main(void)
       uint8_t buf[6];  /* Red 3B + IR 3B, 18-bit 左对齐 */
 
       for (uint8_t i = 0; i < sample_count; i++) {
-          PPG_ReadFIFO_Burst(buf, 6);
+          if (!PPG_ReadSample(buf, 6)) { sample_count = i; break; }
           uint32_t red_val = ((buf[0] << 16) | (buf[1] << 8) | buf[2]) & 0x03FFFF;
           uint32_t ir_val = ((buf[3] << 16) | (buf[4] << 8) | buf[5]) & 0x03FFFF;
           sum_red += red_val;
@@ -635,6 +677,48 @@ int main(void)
       allData[PPG_START_INDEX + 7] = (last_ir_avg_q4 >> 8)   & 0xFF;
       allData[PPG_START_INDEX + 8] = last_ir_avg_q4          & 0xFF;
 
+#elif defined(MODE_GREEN_ONLY) && (CURRENT_WORK_MODE == MODE_GREEN_ONLY)
+      /* --- 3.2 仅绿光运动心率模式: 单通道 3 字节 FIFO, Q4 均值采集 --- */
+      uint32_t sum_green = 0;
+      uint8_t buf[MAX30101_GREEN_ONLY_FIFO_SAMPLE_BYTES]; /* 3 字节 */
+      static uint32_t last_green_avg_q4 = 0;
+
+      for (uint8_t i = 0; i < sample_count; i++) {
+          if (!PPG_ReadSample(buf, MAX30101_GREEN_ONLY_FIFO_SAMPLE_BYTES)) { sample_count = i; break; }
+          uint32_t raw = ((uint32_t)buf[0] << 16) | ((uint32_t)buf[1] << 8) | buf[2];
+          sum_green += (raw >> MAX30101_GREEN_ONLY_PPG_RIGHT_SHIFT) & MAX30101_GREEN_ONLY_PPG_VALID_MASK;
+      }
+
+      if (sample_count > 0) {
+          last_green_avg_q4 =
+              ((sum_green << PPG_AVG_FRAC_BITS) + (sample_count / 2U)) / sample_count;
+      }
+
+      /* 打包与标准 35 字节 Raw 帧一致: Green Q4, Red=0, IR=0 */
+      allData[PPG_START_INDEX]     = (last_green_avg_q4 >> 16) & 0xFF;
+      allData[PPG_START_INDEX + 1] = (last_green_avg_q4 >> 8)  & 0xFF;
+      allData[PPG_START_INDEX + 2] =  last_green_avg_q4        & 0xFF;
+      allData[PPG_START_INDEX + 3] = 0x00;
+      allData[PPG_START_INDEX + 4] = 0x00;
+      allData[PPG_START_INDEX + 5] = 0x00;
+      allData[PPG_START_INDEX + 6] = 0x00;
+      allData[PPG_START_INDEX + 7] = 0x00;
+      allData[PPG_START_INDEX + 8] = 0x00;
+
+#if (!ENABLE_RAW_DATA_PACKET)
+      if (algorithm_initialized && sample_count > 0) {
+          float ppg_val = (float)sum_green / (float)sample_count;
+          int16_t ax_raw = (int16_t)((ACC_XYZ[1] << 8) | ACC_XYZ[0]);
+          int16_t ay_raw = (int16_t)((ACC_XYZ[3] << 8) | ACC_XYZ[2]);
+          int16_t az_raw = (int16_t)((ACC_XYZ[5] << 8) | ACC_XYZ[4]);
+          int16_t hf1_raw = (int16_t)((allData[4] << 8) | allData[5]);
+          int16_t hf2_raw = (int16_t)((allData[2] << 8) | allData[3]);
+          HR_PushSample(&hr_state, ppg_val,
+                        (float)ax_raw, (float)ay_raw, (float)az_raw,
+                        (float)hf1_raw, (float)hf2_raw);
+      }
+#endif /* !ENABLE_RAW_DATA_PACKET */
+
 #else
       /* --- 3.3 心率模式: 三通道 PPG 采集 (Green+Red+IR) --- */
       uint32_t sum_green = 0, sum_red = 0, sum_ir = 0;
@@ -646,7 +730,7 @@ int main(void)
       static uint32_t last_ir_avg_q4 = 0;
 
       for (uint8_t i = 0; i < sample_count; i++) {
-          PPG_ReadFIFO_Burst(buf, MAX30101_FIFO_SAMPLE_BYTES);
+          if (!PPG_ReadSample(buf, MAX30101_FIFO_SAMPLE_BYTES)) { sample_count = i; break; }
           /* PPG有效位宽由 sample_rate_config.h 控制: 17-bit右移1位, 18-bit不右移 */
           uint32_t raw;
           raw = ((uint32_t)buf[0] << 16) | ((uint32_t)buf[1] << 8) | buf[2];
@@ -699,6 +783,7 @@ int main(void)
 #endif /* !ENABLE_RAW_DATA_PACKET */
 #endif
 
+      PPG_Account(sample_count);
 #endif /* PPG enabled */
 
       /* --- 4. Raw采样序号 (bytes[31..32], 固件侧采样周期) --- */
@@ -949,10 +1034,39 @@ static void BuildStatusFrame(void)
   WriteU32BE(&statusData[pos], raw_diag_ppg_fifo_nonempty_counter); pos += 4;
   WriteU32BE(&statusData[pos], raw_diag_ppg_fifo_single_sample_counter); pos += 4;
   WriteU32BE(&statusData[pos], raw_diag_ppg_fifo_multi_sample_counter); pos += 4;
-  WriteU32BE(&statusData[pos], mimu_state);
+  statusData[pos++] = mimu_state;
+  statusData[pos++] = PPG_DEFAULT_CHANNEL | (CURRENT_WORK_MODE << 2)
+                      | (BLE_RF_DISABLED << 4) | (HOTFILM_FAST_AVERAGE << 5);
+  statusData[pos++] = ppg_fault;
+  statusData[pos] = adc_verified;
 
   statusData[STATUS_XOR_INDEX] = CheckXOR(&statusData[2], STATUS_XOR_CHECK_LEN);
   statusData[STATUS_FOOTER_INDEX] = 0xCC;
+}
+
+/* 在另一个 Raw 完成回调发送，避免 115200 下跨越下个采样周期。 */
+static void BuildHealthFrame(void)
+{
+    healthData[0] = 0xAA;
+    healthData[1] = HEALTH_HEADER_BYTE_1;
+    healthData[2] = RAW_DIAG_PROTOCOL_VERSION;
+    WriteU32BE(healthData + 3, HAL_GetUIDw0());
+    WriteU32BE(healthData + 7, HAL_GetUIDw1());
+    WriteU32BE(healthData + 11, HAL_GetUIDw2());
+    WriteU32BE(healthData + 15, boot_reset_flags);
+    WriteU32BE(healthData + 19, ppg_errors);
+    WriteU32BE(healthData + 23, ppg_recoveries);
+    WriteU32BE(healthData + 27, ppg_lost);
+    WriteU32BE(healthData + 31, ppg_empty_run);
+    WriteU32BE(healthData + 35, adc_timeouts);
+    healthData[39] = ppg_last_fault;
+    healthData[40] = ppg_last_reg;
+    healthData[41] = ACQUISITION_FW_VERSION >> 8;
+    healthData[42] = ACQUISITION_FW_VERSION & 0xff;
+    WriteU32BE(healthData + 43, ADC_SpiErrors());
+    WriteU32BE(healthData + 47, MIMU_SpiErrors());
+    healthData[51] = CheckXOR(healthData + 2, 49);
+    healthData[52] = 0xCC;
 }
 
 static void MIMU_Startup(void)
@@ -1065,6 +1179,7 @@ static void Acquisition_DebugADC(const char *phase)
         HAL_UART_Transmit(&huart2, (uint8_t *)line, (uint16_t)strlen(line), 100);
         }
     }
+    adc_verified = !identity_ok ? 2 : (config_ok ? 1 : 3);
     snprintf(line, sizeof(line), "[ADC] %s identity=%s config=%s (pre-init config is informational)\r\n",
              phase, identity_ok ? "PASS" : "FAIL", identity_ok && config_ok ? "PASS" : "FAIL");
     HAL_UART_Transmit(&huart2, (uint8_t *)line, (uint16_t)strlen(line), 100);
@@ -1072,7 +1187,8 @@ static void Acquisition_DebugADC(const char *phase)
 
 #if (PPG_DEFAULT_CHANNEL != 0)
 /* 0=成功，1=总线低，2=写地址NACK，3=寄存器地址NACK，4=读地址NACK。 */
-static uint8_t Acquisition_ReadPPG(uint8_t reg, uint8_t *value)
+/* len=0 表示写单字节，len>0 为连续读取。 */
+static uint8_t PPG_Transfer(uint8_t reg, uint8_t *value, uint8_t len)
 {
     uint8_t second = PPG_GetChannel() == PPG_CH2;
     void (*start)(void) = second ? IIC2_Start : IIC_Start;
@@ -1091,30 +1207,170 @@ static uint8_t Acquisition_ReadPPG(uint8_t reg, uint8_t *value)
     result = 3;
     send(reg);
     if (ack()) goto done;
+    if (!len) {
+        send(*value);
+        result = ack() ? 9 : 0;
+        goto done;
+    }
     result = 4;
     start();
     send(0xAF);
     if (ack()) goto done;
-    *value = read(0);
+    for (unsigned i = 0; i < len; ++i) value[i] = read(i + 1U < len);
     result = 0;
 done:
     stop();
     return result;
 }
 
-static uint8_t Acquisition_DebugPPG(uint8_t configured)
+static uint8_t Acquisition_ReadPPG(uint8_t reg, uint8_t *value)
 {
+    return PPG_Transfer(reg, value, 1);
+}
+
     /* FE/FIFO 仅展示；其余寄存器逐项与当前模式目标值比较。 */
-    const uint8_t regs[] = {0xFF, 0xFE, MODE_CONFIG_REG, SPO2_CONFIG_REG,
+#if defined(MODE_GREEN_ONLY) && (CURRENT_WORK_MODE == MODE_GREEN_ONLY)
+static const uint8_t ppg_regs[] = {0xFF, 0xFE, MODE_CONFIG_REG, SPO2_CONFIG_REG,
+        FIFO_CONFIG_REG, LED1_PA_REG, LED2_PA_REG, LED3_PA_REG, LED4_PA_REG,
+        LED_CONTROL1, LED_CONTROL2, FIFO_WR_PTR_REG, FIFO_RD_PTR_REG, OVF_COUNTER_REG};
+static const uint8_t ppg_expected[] = {0x15, 0, 0x07, MAX30101_GREEN_ONLY_SPO2_CONFIG_VAL,
+        MAX30101_GREEN_ONLY_FIFO_CONFIG_VAL, MAX30101_GREEN_ONLY_LED1_PA_VAL,
+        MAX30101_GREEN_ONLY_LED2_PA_VAL, MAX30101_GREEN_ONLY_LED3_PA_VAL,
+        MAX30101_GREEN_ONLY_LED4_PA_VAL, MAX30101_GREEN_ONLY_CTRL1_VAL,
+        MAX30101_GREEN_ONLY_CTRL2_VAL};
+#else
+static const uint8_t ppg_regs[] = {0xFF, 0xFE, MODE_CONFIG_REG, SPO2_CONFIG_REG,
         FIFO_CONFIG_REG, LED1_PA_REG, LED2_PA_REG, LED3_PA_REG,
         LED_CONTROL1, LED_CONTROL2, FIFO_WR_PTR_REG, FIFO_RD_PTR_REG, OVF_COUNTER_REG};
 #if (CURRENT_WORK_MODE == MODE_SPO2)
-    const uint8_t expected[] = {0x15, 0, 0x03, 0x77, 0x5F, 0xC0, 0xC0};
+static const uint8_t ppg_expected[] = {0x15, 0, 0x03, 0x77, 0x5F, 0xC0, 0xC0};
 #else
-    const uint8_t expected[] = {0x15, 0, 0x07, MAX30101_SPO2_CONFIG_VAL,
+static const uint8_t ppg_expected[] = {0x15, 0, 0x07, MAX30101_SPO2_CONFIG_VAL,
         MAX30101_FIFO_CONFIG_VAL, 0xC0, 0xC0, 0xE0,
         MAX30101_MULTI_LED_CTRL1_VAL, MAX30101_MULTI_LED_CTRL2_VAL};
 #endif
+#endif
+
+/* 1..4 为总线阶段，5 身份不符，6 配置不符，7 无样本，8 数据非法，9 写数据 NACK。 */
+static uint32_t ppg_retry_ms;
+static uint8_t ppg_retry_step;
+static uint8_t ppg_waiting_sample;
+static uint8_t ppg_retry_read;
+
+static void PPG_Fault(uint8_t fault, uint8_t reg)
+{
+    ppg_fault = ppg_last_fault = fault;
+    ppg_last_reg = reg;
+    ppg_errors++;
+    ppg_retry_ms = HAL_GetTick();
+    ppg_retry_step = 0;
+    ppg_waiting_sample = 1;
+}
+
+/* 离线时每秒探测一次。每个采集周期只做一个寄存器的写入或回读，
+ * 复用启动校验表，避免在 Raw 循环中等待复位或输出阻塞式日志。 */
+static void PPG_RecoverStep(void)
+{
+    static const uint8_t clear_regs[] = {FIFO_WR_PTR_REG, OVF_COUNTER_REG, FIFO_RD_PTR_REG};
+    const unsigned n = sizeof(ppg_expected);
+    uint8_t value, status;
+    if (ppg_retry_step == 0) {
+        if ((uint32_t)(HAL_GetTick() - ppg_retry_ms) < 1000U) return;
+        status = Acquisition_ReadPPG(0xFF, &value);
+        if (status || value != 0x15) {
+            PPG_Fault(status ? status : 5, 0xFF);
+            return;
+        }
+        ppg_retry_step = 2;
+        return;
+    }
+    unsigned i = ppg_retry_step++;
+    if (i < n) {
+        value = ppg_expected[i];
+        status = PPG_Transfer(ppg_regs[i], &value, 0);
+        if (status) PPG_Fault(status, ppg_regs[i]);
+    } else if (i < 2*n - 2) {
+        i -= n - 2;
+        status = Acquisition_ReadPPG(ppg_regs[i], &value);
+        if (status || value != ppg_expected[i]) PPG_Fault(status ? status : 6, ppg_regs[i]);
+    } else {
+        i -= 2*n - 2;
+        value = 0;
+        status = PPG_Transfer(clear_regs[i], &value, 0);
+        if (status) {
+            PPG_Fault(status, clear_regs[i]);
+            return;
+        }
+        if (i + 1 == sizeof(clear_regs)) {
+            ppg_retry_step = 0;
+            ppg_fault = 0;
+            ppg_empty_run = 0;
+        }
+    }
+}
+
+static uint8_t PPG_PendingSamples(void)
+{
+    /* 单次寻址失败尚未读出 FIFO，下一轮先重读，持续失败再进入慢恢复。 */
+    if (ppg_retry_read) {
+        ppg_retry_read = 0;
+        ppg_fault = 0;
+    } else if (ppg_fault) {
+        PPG_RecoverStep();
+        return 0;
+    }
+    /* 0x04..06 连读 WR、OVF、RD，读取 FIFO 前保存硬件溢出证据。 */
+    uint8_t pointers[3];
+    uint8_t status = PPG_Transfer(FIFO_WR_PTR_REG, pointers, sizeof(pointers));
+    if (status || ((pointers[0] | pointers[1] | pointers[2]) & 0xE0U)) {
+        ppg_retry_read = status && !ppg_waiting_sample;
+        PPG_Fault(status ? status : 8, FIFO_WR_PTR_REG);
+        return 0;
+    }
+    if (pointers[1]) {
+        ppg_lost += pointers[1];
+        PPG_Fault(8, OVF_COUNTER_REG);
+        return 0;
+    }
+    return (pointers[0] - pointers[2]) & 0x1FU;
+}
+
+static uint8_t PPG_ReadSample(uint8_t *buf, uint8_t len)
+{
+    uint8_t status = PPG_Transfer(FIFO_DATA_REG, buf, len);
+    if (!status) {
+        for (unsigned i = 0; i < len; i += 3)
+            if (buf[i] & 0xFCU) status = 8;
+    }
+    if (status) {
+        ppg_retry_read = status <= 4 && !ppg_waiting_sample;
+        PPG_Fault(status, FIFO_DATA_REG);
+    }
+    return !status;
+}
+
+static void PPG_Account(uint8_t sample_count)
+{
+    if (sample_count == 0) {
+        raw_diag_ppg_fifo_empty_counter++;
+        if (++ppg_empty_run >= PPG_SAMPLE_RATE && !ppg_fault)
+            PPG_Fault(7, FIFO_WR_PTR_REG);
+        return;
+    }
+    ppg_empty_run = 0;
+    if (ppg_waiting_sample && !ppg_fault) {
+        ppg_recoveries++;
+        ppg_waiting_sample = 0;
+    }
+    raw_diag_ppg_fifo_sample_total_counter += sample_count;
+    raw_diag_ppg_fifo_nonempty_counter++;
+    if (sample_count == 1U) raw_diag_ppg_fifo_single_sample_counter++;
+    else raw_diag_ppg_fifo_multi_sample_counter++;
+    if (sample_count >= 31U) raw_diag_ppg_fifo_overflow_counter++;
+}
+
+static uint8_t Acquisition_DebugPPG(uint8_t configured)
+{
     uint8_t second = PPG_GetChannel() == PPG_CH2;
     GPIO_TypeDef *port = second ? I2C_SCL2_GPIO_Port : I2C_SCL1_GPIO_Port;
     char line[224];
@@ -1131,25 +1387,27 @@ static uint8_t Acquisition_DebugPPG(uint8_t configured)
     HAL_UART_Transmit(&huart2, (uint8_t *)line, (uint16_t)strlen(line), 100);
     }
     uint8_t verified = 1;
-    for (unsigned i = 0; i < (configured ? sizeof(regs) : 2U); ++i) {
+    for (unsigned i = 0; i < (configured ? sizeof(ppg_regs) : 2U); ++i) {
         uint8_t value = 0;
-        uint8_t status = Acquisition_ReadPPG(regs[i], &value);
+        uint8_t status = Acquisition_ReadPPG(ppg_regs[i], &value);
         if (status) {
             snprintf(line, sizeof(line), "[PPG] reg=0x%02X FAIL stage=%u (1=BUS_LOW 2=ADDR_W 3=REG 4=ADDR_R); value=NA\r\n",
-                     regs[i], status);
+                     ppg_regs[i], status);
             HAL_UART_Transmit(&huart2, (uint8_t *)line, (uint16_t)strlen(line), 100);
+            PPG_Fault(status, ppg_regs[i]);
             verified = 0;
             break;
         }
         uint8_t mismatch = 0;
-        if (i != 1 && i < sizeof(expected)) {
-            uint8_t match = value == expected[i];
+        if (i != 1 && i < sizeof(ppg_expected)) {
+            uint8_t match = value == ppg_expected[i];
             verified &= match;
             mismatch = !match;
+            if (mismatch) PPG_Fault(i == 0 ? 5 : 6, ppg_regs[i]);
             snprintf(line, sizeof(line), "[PPG] reg=0x%02X value=0x%02X expected=0x%02X %s\r\n",
-                     regs[i], value, expected[i], match ? "OK" : "MISMATCH");
+                     ppg_regs[i], value, ppg_expected[i], match ? "OK" : "MISMATCH");
         } else {
-            snprintf(line, sizeof(line), "[PPG] reg=0x%02X value=0x%02X ACK\r\n", regs[i], value);
+            snprintf(line, sizeof(line), "[PPG] reg=0x%02X value=0x%02X ACK\r\n", ppg_regs[i], value);
         }
         if (ENABLE_ACQUISITION_DEBUG || mismatch)
             HAL_UART_Transmit(&huart2, (uint8_t *)line, (uint16_t)strlen(line), 100);
@@ -1157,6 +1415,7 @@ static uint8_t Acquisition_DebugPPG(uint8_t configured)
     snprintf(line, sizeof(line), "[PPG] %s %s\r\n",
              configured ? "config" : "identity", verified ? "VERIFIED" : "FAIL");
     HAL_UART_Transmit(&huart2, (uint8_t *)line, (uint16_t)strlen(line), 100);
+    if (configured && verified) ppg_fault = 0;
     return verified;
 }
 
@@ -1260,8 +1519,35 @@ static void PPG_Config_SpO2_Hardcoded(void)
     PPG_WriteOneByte(OVF_COUNTER_REG, 0x00);
     PPG_WriteOneByte(FIFO_RD_PTR_REG, 0x00);
 }
-#endif /* MODE_SPO2 */
+#elif defined(MODE_GREEN_ONLY) && (CURRENT_WORK_MODE == MODE_GREEN_ONLY)
+// PPG 仅绿光高质量运动心率配置 (18-bit 411us, 800sps/4x=200sps FIFO, LED3+LED4 满驱)
+static void PPG_Config_GreenOnly_Hardcoded(void)
+{
+    /* --- 1. Mode Configuration = 0x07: Multi-LED 模式 --- */
+    PPG_WriteOneByte(MODE_CONFIG_REG, 0x07);
 
+    /* --- 2. 单光路时隙: 仅 SLOT1=Green, 其余槽位关闭 --- */
+    PPG_WriteOneByte(LED_CONTROL1, MAX30101_GREEN_ONLY_CTRL1_VAL); /* 0x03 */
+    PPG_WriteOneByte(LED_CONTROL2, MAX30101_GREEN_ONLY_CTRL2_VAL); /* 0x00 */
+
+    /* --- 3. 仅开启绿光双路驱动 (LED3_PA + LED4_PA = 0xFF), 红光/红外彻底关闭 --- */
+    PPG_WriteOneByte(LED1_PA_REG, MAX30101_GREEN_ONLY_LED1_PA_VAL); /* 0x00 */
+    PPG_WriteOneByte(LED2_PA_REG, MAX30101_GREEN_ONLY_LED2_PA_VAL); /* 0x00 */
+    PPG_WriteOneByte(LED3_PA_REG, MAX30101_GREEN_ONLY_LED3_PA_VAL); /* 0xFF */
+    PPG_WriteOneByte(LED4_PA_REG, MAX30101_GREEN_ONLY_LED4_PA_VAL); /* 0xFF */
+
+    /* --- 4. SPO2_CONFIG = 0x73: ADC=16384nA, SR=800sps, PW=411us/18-bit --- */
+    PPG_WriteOneByte(SPO2_CONFIG_REG, MAX30101_GREEN_ONLY_SPO2_CONFIG_VAL);
+
+    /* --- 5. FIFO_CONFIG = 0x5F: SMP_AVE=4x, ROLLOVER=1, A_FULL=15 --- */
+    PPG_WriteOneByte(FIFO_CONFIG_REG, MAX30101_GREEN_ONLY_FIFO_CONFIG_VAL);
+
+    /* --- 6. 清除 FIFO 指针 --- */
+    PPG_WriteOneByte(FIFO_WR_PTR_REG, 0x00);
+    PPG_WriteOneByte(OVF_COUNTER_REG, 0x00);
+    PPG_WriteOneByte(FIFO_RD_PTR_REG, 0x00);
+}
+#else
 // PPG 多光路配置 (Green+Red+IR, 参数由 sample_rate_config.h 决定)
 static void PPG_Config_Green_Hardcoded(void)
 {
@@ -1288,6 +1574,7 @@ static void PPG_Config_Green_Hardcoded(void)
     PPG_WriteOneByte(OVF_COUNTER_REG, 0x00);
     PPG_WriteOneByte(FIFO_RD_PTR_REG, 0x00);
 }
+#endif /* CURRENT_WORK_MODE */
 
 /* ==============================================================================
  * 中断回调函数
@@ -1304,6 +1591,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         raw_diag_sample_counter++;
         if ((raw_diag_sample_counter % PPG_SAMPLE_RATE) == 0) {
             raw_diag_status_pending = 1;
+        } else if (raw_diag_sample_counter % PPG_SAMPLE_RATE == PPG_SAMPLE_RATE / 2) {
+            health_pending = 1;
         }
 #if HOTFILM_FAST_AVERAGE
         HF_ADC_Tick((uint16_t)(raw_diag_sample_counter - 1U));
@@ -1406,6 +1695,12 @@ void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
                 if (HAL_UART_Transmit_DMA(&huart2, statusData, STATUS_PACKET_LEN) == HAL_OK) {
                     raw_diag_dma_tx_kind = 2;
                     raw_diag_status_pending = 0;
+                }
+            } else if (health_pending) {
+                BuildHealthFrame();
+                if (HAL_UART_Transmit_DMA(&huart2, healthData, HEALTH_PACKET_LEN) == HAL_OK) {
+                    raw_diag_dma_tx_kind = 2;
+                    health_pending = 0;
                 }
             }
 #if BLE_RF_EXPERIMENT || BLE_POWER_EXPERIMENT

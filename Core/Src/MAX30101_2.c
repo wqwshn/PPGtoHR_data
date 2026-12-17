@@ -76,11 +76,11 @@ void MAX2_WriteOneByte(uint16_t WriteAddr, uint8_t DataToWrite)
 {
 	IIC2_Start();
 	IIC2_Send_Byte(0XAE);      // 发送器件写地址
-	IIC2_Wait_Ack();
+	if (IIC2_Wait_Ack()) return;  /* NACK 时底层已 STOP */
 	IIC2_Send_Byte(WriteAddr); // 发送寄存器地址
-	IIC2_Wait_Ack();
+	if (IIC2_Wait_Ack()) return;  /* NACK 时底层已 STOP */
 	IIC2_Send_Byte(DataToWrite); // 发送数据
-	IIC2_Wait_Ack();
+	if (IIC2_Wait_Ack()) return;  /* NACK 时底层已 STOP */
 	IIC2_Stop();               // 产生停止信号
 }
 

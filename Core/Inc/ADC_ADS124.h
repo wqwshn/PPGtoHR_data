@@ -4,6 +4,8 @@
 #include "gpio.h"
 #include "spi.h"
 
+uint32_t ADC_SpiErrors(void);
+
 #define RXBUFFERSIZE  256 // max receive buff size
 #define ADC_ID_REG 0x00       // 用于检查adc ID
 #define ADC_STATUS_REG 0X01   // 检查adc状态
